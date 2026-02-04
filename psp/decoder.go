@@ -426,7 +426,7 @@ func (d *decoder) decodeLayers() (image.Image, *layer) {
 					d.error(err)
 				}
 				_, err = io.ReadFull(zr, buf)
-				zr.Close()
+				_ = zr.Close()
 				if err != nil {
 					d.error(err)
 				}
