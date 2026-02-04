@@ -1,59 +1,78 @@
 package psp
 
 import (
-	"fmt"
 	"image/png"
 	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 )
 
 func TestDecode(t *testing.T) {
-	// f, err := os.Open("3000939.psp")
-	// f, err := os.Open("v13-rgb-lz77.pspimage")
-	// f, err := os.Open("v13-rgb16-lz77.pspimage")
-	// f, err := os.Open("v13-rgba-lz77.pspimage")
-	// f, err := os.Open("v13-bw-lz77.pspimage")
-	// f, err := os.Open("v13-gray16-lz77.pspimage")
-	// f, err := os.Open("v13-paletted-lz77.pspimage")
-	// f, err := os.Open("left-corners.pspimage")
-	// f, err := os.Open("v12-paletted-lz77.pspimage")
-	// f, err := os.Open("v10b-paletted-lz77.pspimage")
-	// f, err := os.Open("v10a-paletted-lz77.pspimage")
-	// f, err := os.Open("v9-paletted-lz77.pspimage")
-	// f, err := os.Open("v8-paletted-lz77.pspimage")
-	f, err := os.Open("../testdata/v7-paletted-lz77.pspimage")
-	// f, err := os.Open("../testdata/v6-paletted-lz77.pspimage")
-	// f, err := os.Open("../testdata/v5-paletted-lz77.pspimage")
-	// f, err := os.Open("v4-paletted-lz77.pspimage")
-	// f, err := os.Open("v3-paletted-lz77.pspimage")
+	files, err := filepath.Glob("../testdata/*.psp*")
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer f.Close()
-	img, err := Decode(f)
-	if err != nil {
-		t.Fatal(err)
+	if len(files) == 0 {
+		t.Fatal("no test files found")
 	}
-	fo, err := os.Create("test.png")
-	if err != nil {
-		t.Fatal(err)
+
+	saveOutput := os.Getenv("TEST_SAVE_OUTPUT") != ""
+	if saveOutput {
+		if err := os.MkdirAll("../testout", 0755); err != nil {
+			t.Fatal(err)
+		}
 	}
-	defer f.Close()
-	if err := png.Encode(fo, img); err != nil {
-		t.Fatal(err)
+
+	for _, filename := range files {
+		t.Run(filepath.Base(filename), func(t *testing.T) {
+			f, err := os.Open(filename)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer f.Close()
+			img, err := Decode(f)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			if saveOutput {
+				base := filepath.Base(filename)
+				outName := strings.TrimSuffix(base, filepath.Ext(base)) + ".png"
+				outPath := filepath.Join("../testout", outName)
+				outFile, err := os.Create(outPath)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer outFile.Close()
+				if err := png.Encode(outFile, img); err != nil {
+					t.Fatal(err)
+				}
+			}
+		})
 	}
 }
 
 func TestDecodeConfig(t *testing.T) {
-	f, err := os.Open("../testdata/3000939.psp")
-	// f, err := os.Open("Nibbler.pspimage")
+	files, err := filepath.Glob("../testdata/*.psp*")
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer f.Close()
-	config, err := DecodeConfig(f)
-	if err != nil {
-		t.Fatal(err)
+	if len(files) == 0 {
+		t.Fatal("no test files found")
 	}
-	fmt.Printf("%+v\n", config)
+
+	for _, filename := range files {
+		t.Run(filepath.Base(filename), func(t *testing.T) {
+			f, err := os.Open(filename)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer f.Close()
+			_, err = DecodeConfig(f)
+			if err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
 }

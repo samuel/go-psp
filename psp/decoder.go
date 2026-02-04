@@ -267,7 +267,7 @@ func (d *decoder) decodeColorBlock(ln int) {
 	}
 	d.read(d.tmpBuf[:nColors*4])
 	d.palette = make([]color.Color, nColors)
-	for i := 0; i < nColors; i++ {
+	for i := range nColors {
 		d.palette[i] = color.RGBA{
 			R: d.tmpBuf[i*4+2],
 			G: d.tmpBuf[i*4+1],
@@ -467,7 +467,7 @@ func (d *decoder) decodeLayers() (image.Image, *layer) {
 			} else {
 				if d.bitDepth == 1 {
 					for i, b := range buf {
-						for j := 0; j < 8; j++ {
+						for j := range 8 {
 							imgPaletted.Pix[i*8+j] = b >> 7
 							b <<= 1
 						}
