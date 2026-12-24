@@ -8,6 +8,7 @@ import (
 	"bytes"
 	"compress/zlib"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"image"
 	"image/color"
@@ -24,8 +25,16 @@ var (
 	chunkMagic = []byte("~FL\x00")
 )
 
+// Limits on the size of the canvas and of each layer.
+const (
+	maxDimension = 1 << 16
+	maxPixels    = 1 << 28
+)
+
 type decoder struct {
 	r              *bufio.Reader
+	pos            int64 // offset of the next byte to read
+	end            int64 // end of the current block or chunk
 	versionMinor   uint16
 	versionMajor   uint16
 	width          int
@@ -103,12 +112,28 @@ func (e UnsupportedError) Error() string {
 	return "psp: unsupported variant: " + string(e)
 }
 
+// internalError wraps a runtime error caused by a bug in the decoder.
+type internalError struct {
+	err error
+}
+
+func (e internalError) Error() string {
+	return "psp: internal error: " + e.err.Error()
+}
+
+func (e internalError) Unwrap() error {
+	return e.err
+}
+
 func init() {
 	image.RegisterFormat("psp", string(fileMagic), Decode, DecodeConfig)
 }
 
 // Decode reads a PSP image from r and returns it as an image.Image.
 // The type of Image returned depends on the PSP contents.
+//
+// Images and layers larger than 65536 pixels on a side or 2^28 pixels in total
+// are rejected.
 func Decode(r io.Reader) (img image.Image, err error) {
 	defer catchErrors(&err)
 	d := newDecoder(r)
@@ -127,25 +152,33 @@ func DecodeConfig(r io.Reader) (config image.Config, err error) {
 	}, nil
 }
 
+// catchErrors converts a panic into an error. It can not catch running out of
+// memory, so sizes must be validated before allocating.
 func catchErrors(err *error) {
-	if r := recover(); r != nil {
-		if _, ok := r.(runtime.Error); ok {
-			panic(r)
-		}
-		*err = r.(error)
+	r := recover()
+	if r == nil {
+		return
 	}
+	e, ok := r.(error)
+	if !ok {
+		panic(r)
+	}
+	if re, ok := e.(runtime.Error); ok {
+		e = internalError{err: re}
+	} else if errors.Is(e, io.EOF) {
+		e = io.ErrUnexpectedEOF
+	}
+	*err = e
 }
 
 func newDecoder(r io.Reader) *decoder {
 	d := &decoder{
 		r:      bufio.NewReader(r),
+		end:    math.MaxInt64,
 		tmpBuf: make([]byte, 64),
 	}
 	d.readHeader()
 	return d
-	// if err == io.EOF {
-	// 	err = io.ErrUnexpectedEOF
-	// }
 }
 
 func (d *decoder) error(err error) {
@@ -163,18 +196,25 @@ func (d *decoder) readHeader() {
 		d.error(UnsupportedError("only major versions >= 3 are supported"))
 	}
 
-	var bh blockHeader
-	d.readBlockHeader(&bh)
+	d.readBlock(d.readImageBlock)
+}
+
+func (d *decoder) readImageBlock(bh *blockHeader) {
 	if bh.id != imageBlock {
 		d.error(FormatError("missing general image attributes block"))
-	} else if bh.dataLen < 38 || bh.dataLen > 64 {
+	}
+	minLen := uint32(38)
+	if d.versionMajor >= 4 {
+		minLen += 4
+	}
+	if bh.dataLen < minLen {
 		d.error(FormatError("invalid length for general image attributes block"))
 	}
-	d.read(d.tmpBuf[:bh.dataLen])
-	buf := d.tmpBuf[:bh.dataLen]
 	if d.versionMajor >= 4 {
-		buf = buf[4:]
+		d.readUint32() // chunk length
 	}
+	buf := d.tmpBuf[:38]
+	d.read(buf)
 	d.width = int(int32(decodeUint32(buf[0:4])))
 	d.height = int(int32(decodeUint32(buf[4:8])))
 	d.res = math.Float64frombits(decodeUint64(buf[8:16]))
@@ -189,6 +229,10 @@ func (d *decoder) readHeader() {
 	d.layerCount = decodeUint16(buf[36:38])
 
 	// Validate some values
+	d.checkSize(int64(d.width), int64(d.height))
+	if d.planeCount != 1 {
+		d.error(FormatError(fmt.Sprintf("invalid plane count %d", d.planeCount)))
+	}
 	switch d.comp {
 	case compressionNone, compressionRLE, compressionLZ77:
 	default:
@@ -216,280 +260,337 @@ func (d *decoder) readHeader() {
 			d.error(UnsupportedError(fmt.Sprintf("unsupported bit depth %d", d.bitDepth)))
 		}
 	}
-	// fmt.Printf("%+v\n", d)
+}
+
+// checkSize rejects dimensions that are empty or exceed the size limits.
+func (d *decoder) checkSize(width, height int64) {
+	if width <= 0 || height <= 0 {
+		d.error(FormatError("invalid image dimensions"))
+	}
+	if width > maxDimension || height > maxDimension || width*height > maxPixels {
+		d.error(UnsupportedError(fmt.Sprintf("image dimensions %dx%d are too large", width, height)))
+	}
 }
 
 func (d *decoder) decode() image.Image {
-	for {
-		var bh blockHeader
-		d.readBlockHeader(&bh)
-		switch bh.id {
-		case extendedDataBlock:
-			d.decodeExtendedDataBlock(int64(bh.dataLen))
-		case creatorBlock:
-			d.decodeCreatorBlock(int64(bh.dataLen))
-		case colorBlock:
-			d.decodeColorBlock(int(bh.dataLen))
-		case layerStartBlock:
-			img, _ := d.decodeLayers()
-			return img
-		case compositeImageBankBlock: // TODO
-			// length?: uint32
-			// number of thumbnails?: uint32
-			// sub blocks
-			//   block ID 0x11 (len 0x18):
-			//     length?: uint32
-			//     width?: int32
-			//     height?: int32
-			//     0x0008: uint16
-			//     0x0002: uint16
-			//     0x0001: uint16
-			//     0x 00 0x01 0x00 0x00 0x01 0x00
-			//   block ID 0x09 (len 0x0b36)
-			//     0x08 0x00 0x 00 0x00 0x01 0x00 0x01 0x00
-			//     sub blocks
-			//       block ID 0x02 (len 0x0408)
-			//       block ID 0x05 (len 0x0712)
-			fallthrough
-		default:
-			d.skip(int(bh.dataLen))
+	var img image.Image
+	for img == nil {
+		if _, err := d.r.Peek(1); errors.Is(err, io.EOF) {
+			d.error(FormatError("no image data"))
+		} else if err != nil {
+			d.error(err)
 		}
+		d.readBlock(func(bh *blockHeader) {
+			switch bh.id {
+			case extendedDataBlock:
+				d.decodeExtendedDataBlock()
+			case creatorBlock:
+				d.decodeCreatorBlock()
+			case colorBlock:
+				if d.bitDepth <= 8 {
+					d.decodeColorBlock()
+				}
+			case layerStartBlock:
+				img = d.decodeLayers()
+			}
+		})
 	}
+	return img
 }
 
-func (d *decoder) decodeColorBlock(ln int) {
+func (d *decoder) decodeColorBlock() {
+	start := d.pos
+	headerLen := int64(4)
 	if d.versionMajor >= 4 {
-		d.readUint32() // TODO: 0x08 maybe color type/format
+		headerLen = int64(d.readUint32())
 	}
-	nColors := int(d.readUint32())
-	if len(d.tmpBuf) < nColors*4 {
-		d.tmpBuf = make([]byte, nColors*4)
+	nColors := int(min(d.readUint32(), math.MaxInt32))
+	if nColors < 1 || nColors > 256 {
+		d.error(FormatError(fmt.Sprintf("invalid palette size %d", nColors)))
 	}
-	d.read(d.tmpBuf[:nColors*4])
+	d.skipTo(start + headerLen)
+	var buf [256 * 4]byte
+	d.read(buf[:nColors*4])
 	d.palette = make([]color.Color, nColors)
 	for i := range nColors {
 		d.palette[i] = color.RGBA{
-			R: d.tmpBuf[i*4+2],
-			G: d.tmpBuf[i*4+1],
-			B: d.tmpBuf[i*4],
+			R: buf[i*4+2],
+			G: buf[i*4+1],
+			B: buf[i*4],
 			A: 255, // the last value isn't actually alpha but rather always 0
 		}
 	}
 }
 
-func (d *decoder) decodeLayers() (image.Image, *layer) {
-	var layer layer
+// decodeLayers returns the image of the first layer that has one, or nil if
+// there is none.
+func (d *decoder) decodeLayers() image.Image {
 	var img image.Image
-	var imgRGBA *image.RGBA
-	var imgRGBA64 *image.RGBA64
-	var imgGray16 *image.Gray16
-	var imgPaletted *image.Paletted
-	var layerBytes int
-	channel := 0
-	for {
-		var bh blockHeader
-		d.readBlockHeader(&bh)
-		switch bh.id {
-		case layerBlock:
-			// headerLen := d.readUint32()
-			// println(headerLen)
-			if d.versionMajor >= 4 {
-				d.readUint32() // length? doesn't really match
-				nameLen := d.readUint16()
-				layer.name = d.readString(int(nameLen))
-			} else {
-				layer.name = strings.TrimSpace(d.readString(256))
+	for d.pos < d.end && img == nil {
+		d.readBlock(func(bh *blockHeader) {
+			if bh.id == layerBlock {
+				img = d.decodeLayer(bh)
 			}
-			layer.layerType = layerType(d.readByte())
-			layer.rect = d.readRect()
-			layer.savedRect = d.readRect()
-			layer.opacity = d.readByte()
-			layer.blendingMode = d.readByte()
-			layer.visible = d.readByte() != 0
-			layer.transparencyProtected = d.readByte() != 0
-			layer.linkGroupID = d.readByte()
-			layer.maskRectangle = d.readRect()
-			layer.savedMaskRectangle = d.readRect()
-			layer.maskLinked = d.readByte() != 0
-			layer.maskDisabled = d.readByte() != 0
-			layer.invertMaskOnBlend = d.readByte() != 0
-			layer.blendRangeCount = d.readUint16()
-			/*
-				TODO:
-					blend ranges (4 bytes per range) * 5
-						source blend range
-						destination blend range
-			*/
-			d.skip(4 * 2 * 5)
-			// TODO: not sure about these versions or what's going on
-			if d.versionMajor >= 10 {
-				d.skip(5)
-				// TODO: not sure how to read or calculate these
-				if d.palette != nil {
-					layer.channelCount = 1
-				} else {
-					switch d.bitDepth {
-					case 1: // TODO: not sure how to decode this properly
-						layer.channelCount = 1
-					case 8:
-						layer.channelCount = 1
-					case 16:
-						layer.channelCount = 1
-					case 24, 48:
-						layer.channelCount = 3
-					case 32, 64:
-						layer.channelCount = 4
-					default:
-						d.error(FormatError("unknown channel count"))
-					}
-				}
-			} else if d.versionMajor >= 6 {
-				d.skip(9)
-				layer.bitmapCount = d.readUint16()
-				layer.channelCount = d.readUint16()
-			} else if d.versionMajor >= 4 {
-				d.skip(4)
-				layer.bitmapCount = d.readUint16()
-				layer.channelCount = d.readUint16()
-			} else {
-				layer.bitmapCount = d.readUint16()
-				layer.channelCount = d.readUint16()
-			}
-			// fmt.Printf("%+v\n", layer)
-			if layer.channelCount == 0 {
-				break
-			}
-			channel = 0
-			if d.palette != nil {
-				imgPaletted = image.NewPaletted(layer.savedRect, d.palette)
-				img = imgPaletted
-				layerBytes = layer.savedRect.Dx() * layer.savedRect.Dy()
-				if d.bitDepth == 1 {
-					layerBytes /= 8
-				}
-			} else if d.bitDepth == 16 {
-				imgGray16 = image.NewGray16(layer.savedRect)
-				img = imgGray16
-				layerBytes = layer.savedRect.Dx() * layer.savedRect.Dy() * 2
-			} else if d.bitDepth == 24 || d.bitDepth == 32 {
-				imgRGBA = image.NewRGBA(layer.savedRect)
-				img = imgRGBA
-				for i := 3; i < len(imgRGBA.Pix); i += 4 {
-					imgRGBA.Pix[i] = 255
-				}
-				layerBytes = layer.savedRect.Dx() * layer.savedRect.Dy()
-			} else if d.bitDepth == 48 || d.bitDepth == 64 {
-				imgRGBA64 = image.NewRGBA64(layer.savedRect)
-				img = imgRGBA64
-				for i := 6; i < len(imgRGBA64.Pix); i += 8 {
-					imgRGBA64.Pix[i] = 255
-					imgRGBA64.Pix[i+1] = 255
-				}
-				layerBytes = layer.savedRect.Dx() * layer.savedRect.Dy() * 2
-			}
-		case channelBlock:
-			if d.versionMajor >= 4 {
-				headerLen := d.readUint32()
-				if headerLen != 16 {
-					d.error(FormatError("invalid channel block info len"))
-				}
-			}
-			compressedLayerLen := int(d.readUint32())
-			// uncompressedImageLen := int(d.readUint32())
-			bitmapType := bitmapType(d.readUint16())
-			channelType := channelType(d.readUint16())
-			if bitmapType != dibImage {
-				// TODO: ignoring other bitmap types (e.g. mask)
-				d.skip(int(bh.dataLen - 4*3 - 2*2))
+		})
+	}
+	return img
+}
 
-				channel++
-				if channel == int(layer.channelCount) {
-					return img, &layer
-				}
-				break
-			}
-			// fmt.Printf("Channel\n")
-			// fmt.Printf("\tcompressed layer len = %d\n", compressedLayerLen)
-			// fmt.Printf("\tuncompressed image len = %d\n", uncompressedImageLen)
-			// fmt.Printf("\tbitmap type = %s\n", bitmapType)
-			// fmt.Printf("\tchannel type = %s\n", channelType)
+// decodeLayer returns the image of a layer, or nil if the layer has no pixels.
+func (d *decoder) decodeLayer(bh *blockHeader) image.Image {
+	layer := d.readLayerInfo(bh)
 
-			if cap(d.tmpBuf) < layerBytes {
-				d.tmpBuf = make([]byte, layerBytes)
+	// Image channels, indexed by channel type.
+	var channels [4][]byte
+	var found bool
+	for d.pos < d.end {
+		d.readBlock(func(bh *blockHeader) {
+			if bh.id != channelBlock {
+				return
 			}
-			buf := d.tmpBuf[:layerBytes]
-
-			switch d.comp {
-			case compressionLZ77:
-				zr, err := zlib.NewReader(io.LimitReader(d.r, int64(compressedLayerLen)))
-				if err != nil {
-					d.error(err)
-				}
-				_, err = io.ReadFull(zr, buf)
-				_ = zr.Close()
-				if err != nil {
-					d.error(err)
-				}
-			case compressionRLE:
-				j := 0
-				for n := compressedLayerLen; n > 0; n-- {
-					if run := int(d.readByte()); run > 128 {
-						b := d.readByte()
-						n--
-						for i := 0; i < run-128; i++ {
-							buf[j] = b
-							j++
-						}
-					} else {
-						n -= run
-						d.read(buf[j : j+run])
-						j += run
-					}
-				}
-			case compressionNone:
-				d.read(buf)
+			ch := d.readChannelInfo(bh)
+			// TODO: ignoring other bitmap types (e.g. mask)
+			if ch.bitmapType != dibImage || layer.savedRect.Dx() == 0 || layer.savedRect.Dy() == 0 {
+				return
 			}
-
-			if imgRGBA != nil {
-				for i := int(channelType) - 1; i < len(imgRGBA.Pix); i += 4 {
-					imgRGBA.Pix[i] = buf[i/4]
-				}
-			} else if imgRGBA64 != nil {
-				for i := (int(channelType) - 1) * 2; i < len(imgRGBA64.Pix); i += 8 {
-					imgRGBA64.Pix[i] = buf[2*(i/8)+1]
-					imgRGBA64.Pix[i+1] = buf[2*(i/8)]
-				}
-			} else if imgGray16 != nil {
-				for i := 0; i < len(buf); i += 2 {
-					imgGray16.Pix[i] = buf[i+1]
-					imgGray16.Pix[i+1] = buf[i]
-				}
-			} else {
-				if d.bitDepth == 1 {
-					for i, b := range buf {
-						for j := range 8 {
-							imgPaletted.Pix[i*8+j] = b >> 7
-							b <<= 1
-						}
-					}
-				} else {
-					imgPaletted.Pix = buf
-				}
+			first, last := d.imageChannels()
+			if ch.channelType < first || ch.channelType > last {
+				d.error(FormatError(fmt.Sprintf("unexpected channel type %s", ch.channelType)))
 			}
-
-			channel++
-			if channel == int(layer.channelCount) {
-				return img, &layer
+			if channels[ch.channelType] != nil {
+				d.error(FormatError(fmt.Sprintf("duplicate channel %s", ch.channelType)))
 			}
-		case 33:
-			// TODO: No idea what this block is (shows up in major version 13). seems to be all zeros
-			d.skip(int(bh.dataLen))
-			n := int(d.readUint32())
-			d.skip(n - 4)
-		default:
-			d.skip(int(bh.dataLen))
+			if !found {
+				d.checkLayerRect(&layer)
+				found = true
+			}
+			size := int64(layer.savedRect.Dx()) * int64(layer.savedRect.Dy())
+			if d.bitDepth >= 16 && d.bitDepth != 24 {
+				size *= 2
+			}
+			channels[ch.channelType] = d.readChannelData(int64(ch.compressedLen), size)
+		})
+	}
+	if !found {
+		return nil
+	}
+	first, last := d.imageChannels()
+	for ct := first; ct <= last; ct++ {
+		if channels[ct] == nil {
+			d.error(FormatError(fmt.Sprintf("missing channel %s", ct)))
 		}
 	}
+	return d.newImage(layer.savedRect, &channels)
+}
+
+// imageChannels returns the range of channel types that make up an image.
+func (d *decoder) imageChannels() (first, last channelType) {
+	if d.bitDepth >= 24 {
+		return channelRed, channelBlue
+	}
+	return channelComposite, channelComposite
+}
+
+func (d *decoder) checkLayerRect(l *layer) {
+	r, s := l.rect, l.savedRect
+	width, height := int64(r.Max.X)-int64(r.Min.X), int64(r.Max.Y)-int64(r.Min.Y)
+	d.checkSize(width, height)
+	// The saved rectangle is relative to the layer rectangle.
+	if s.Min.X < 0 || s.Min.Y < 0 || s.Min.X >= s.Max.X || s.Min.Y >= s.Max.Y ||
+		int64(s.Max.X) > width || int64(s.Max.Y) > height {
+		d.error(FormatError("invalid saved layer rectangle"))
+	}
+}
+
+// readLayerInfo reads the layer attributes up to the first channel block.
+func (d *decoder) readLayerInfo(bh *blockHeader) layer {
+	var layer layer
+	start := d.pos
+	var infoLen int64
+	if d.versionMajor >= 4 {
+		infoLen = int64(d.readUint32())
+		layer.name = d.readString(int(d.readUint16()))
+	} else {
+		// The bitmap and channel counts are the last 4 bytes of the info.
+		infoLen = int64(bh.initLen) - 4
+		layer.name = strings.TrimSpace(d.readString(256))
+	}
+	layer.layerType = layerType(d.readByte())
+	layer.rect = d.readRect()
+	layer.savedRect = d.readRect()
+	layer.opacity = d.readByte()
+	layer.blendingMode = d.readByte()
+	layer.visible = d.readByte() != 0
+	layer.transparencyProtected = d.readByte() != 0
+	layer.linkGroupID = d.readByte()
+	layer.maskRectangle = d.readRect()
+	layer.savedMaskRectangle = d.readRect()
+	layer.maskLinked = d.readByte() != 0
+	layer.maskDisabled = d.readByte() != 0
+	layer.invertMaskOnBlend = d.readByte() != 0
+	layer.blendRangeCount = d.readUint16()
+	// TODO: 5 blend ranges, each a 4 byte source and a 4 byte destination range
+	d.skipTo(start + infoLen)
+
+	if d.versionMajor < 4 {
+		layer.bitmapCount = d.readUint16()
+		layer.channelCount = d.readUint16()
+		return layer
+	}
+	for d.atBlock() {
+		d.readBlock(func(*blockHeader) {}) // layer extension
+	}
+	start = d.pos
+	chunkLen := int64(d.readUint32())
+	layer.bitmapCount = d.readUint16()
+	layer.channelCount = d.readUint16()
+	d.skipTo(start + chunkLen)
+	return layer
+}
+
+type channelInfo struct {
+	compressedLen uint32
+	bitmapType    bitmapType
+	channelType   channelType
+}
+
+func (d *decoder) readChannelInfo(bh *blockHeader) channelInfo {
+	start := d.pos
+	infoLen := int64(bh.initLen)
+	if d.versionMajor >= 4 {
+		infoLen = int64(d.readUint32())
+	}
+	var ch channelInfo
+	ch.compressedLen = d.readUint32()
+	d.readUint32() // uncompressed length of the whole layer, not of this channel
+	ch.bitmapType = bitmapType(d.readUint16())
+	ch.channelType = channelType(d.readUint16())
+	d.skipTo(start + infoLen)
+	return ch
+}
+
+// readChannelData reads and decompresses the data of a channel, which must
+// decompress to exactly size bytes. The buffer grows with the data so that a
+// small file can not cause a large allocation.
+func (d *decoder) readChannelData(compressedLen, size int64) []byte {
+	if compressedLen > d.end-d.pos {
+		d.error(FormatError("channel data exceeds block"))
+	}
+	var data []byte
+	switch d.comp {
+	case compressionLZ77:
+		data = d.readLZ77(compressedLen, size)
+	case compressionRLE:
+		data = d.readRLE(compressedLen, size)
+	case compressionNone:
+		if compressedLen != size {
+			d.error(FormatError("wrong amount of channel data"))
+		}
+		var buf bytes.Buffer
+		n, err := io.CopyN(&buf, d.r, size)
+		d.pos += n
+		if err != nil {
+			d.error(err)
+		}
+		data = buf.Bytes()
+	}
+	if int64(len(data)) != size {
+		d.error(FormatError("wrong amount of channel data"))
+	}
+	return data
+}
+
+func (d *decoder) readLZ77(compressedLen, size int64) []byte {
+	lr := &io.LimitedReader{R: d.r, N: compressedLen}
+	zr, err := zlib.NewReader(lr)
+	if err != nil {
+		d.error(err)
+	}
+	// Reading past the expected size detects excess data and makes the zlib
+	// reader verify the checksum.
+	var buf bytes.Buffer
+	if _, err := io.Copy(&buf, io.LimitReader(zr, size+1)); err != nil {
+		d.error(err)
+	}
+	d.pos += compressedLen - lr.N
+	return buf.Bytes()
+}
+
+func (d *decoder) readRLE(compressedLen, size int64) []byte {
+	var buf []byte
+	for n := compressedLen; n > 0; {
+		run := int64(d.readByte())
+		n--
+		inputLen := run
+		if run > 128 {
+			run -= 128
+			inputLen = 1
+		}
+		if inputLen > n {
+			d.error(FormatError("RLE run exceeds channel data"))
+		}
+		if run > size-int64(len(buf)) {
+			d.error(FormatError("RLE run exceeds layer"))
+		}
+		var tmp [128]byte
+		d.read(tmp[:inputLen])
+		n -= inputLen
+		if inputLen != run {
+			for i := range run {
+				tmp[i] = tmp[0]
+			}
+		}
+		buf = append(buf, tmp[:run]...)
+	}
+	return buf
+}
+
+// newImage assembles an image from validated channel data.
+func (d *decoder) newImage(r image.Rectangle, channels *[4][]byte) image.Image {
+	composite := channels[channelComposite]
+	switch d.bitDepth {
+	case 8:
+		if d.palette == nil {
+			if d.grayscale {
+				d.error(UnsupportedError("8-bit grayscale without a palette"))
+			}
+			d.error(FormatError("missing palette"))
+		}
+		for _, b := range composite {
+			if int(b) >= len(d.palette) {
+				d.error(FormatError("palette index out of range"))
+			}
+		}
+		return &image.Paletted{Pix: composite, Stride: r.Dx(), Rect: r, Palette: d.palette}
+	case 16:
+		img := image.NewGray16(r)
+		for i := 0; i < len(composite); i += 2 {
+			img.Pix[i] = composite[i+1]
+			img.Pix[i+1] = composite[i]
+		}
+		return img
+	case 24:
+		img := image.NewRGBA(r)
+		red, green, blue := channels[channelRed], channels[channelGreen], channels[channelBlue]
+		for i := range red {
+			copy(img.Pix[i*4:], []byte{red[i], green[i], blue[i], 255})
+		}
+		return img
+	case 48, 64:
+		img := image.NewRGBA64(r)
+		red, green, blue := channels[channelRed], channels[channelGreen], channels[channelBlue]
+		for i := 0; i < len(red); i += 2 {
+			copy(img.Pix[i*4:], []byte{
+				red[i+1], red[i],
+				green[i+1], green[i],
+				blue[i+1], blue[i],
+				255, 255,
+			})
+		}
+		return img
+	}
+	d.error(UnsupportedError(fmt.Sprintf("unsupported bit depth %d", d.bitDepth)))
+	return nil
 }
 
 func (d *decoder) dump(n int) {
@@ -500,75 +601,123 @@ func (d *decoder) dump(n int) {
 	fmt.Println(hex.Dump(d.tmpBuf[:n]))
 }
 
-func (d *decoder) decodeExtendedDataBlock(totalLen int64) {
+func (d *decoder) decodeExtendedDataBlock() {
+	for d.pos < d.end {
+		// TODO: xDataTrnsIndex
+		d.readChunk(func(*chunkHeader) {})
+	}
+}
+
+func (d *decoder) decodeCreatorBlock() {
+	for d.pos < d.end {
+		d.readChunk(func(ch *chunkHeader) {
+			switch ch.fieldKeyword {
+			case crtrFldTitle:
+				d.creator.title = d.readString(int(ch.dataLen))
+			case crtrFldCrtDate:
+				d.creator.creationDate = time.Unix(int64(d.readUint32()), 0)
+			case crtrFldModDate:
+				d.creator.modificationDate = time.Unix(int64(d.readUint32()), 0)
+			case crtrFldArtist:
+				d.creator.artist = d.readString(int(ch.dataLen))
+			case crtrFldCpyrght:
+				d.creator.copyright = d.readString(int(ch.dataLen))
+			case crtrFldDesc:
+				d.creator.description = d.readString(int(ch.dataLen))
+			case crtrFldAppID:
+				d.creator.appID = d.readUint32()
+			case crtrFldAppVer:
+				d.creator.appVersion = d.readUint32()
+			}
+		})
+	}
+}
+
+// readBlock reads a block header, calls fn with reads limited to the block's
+// data, and then skips whatever fn left unread.
+func (d *decoder) readBlock(fn func(bh *blockHeader)) {
+	var bh blockHeader
+	d.readBlockHeader(&bh)
+	d.readSection(int64(bh.dataLen), func() { fn(&bh) })
+}
+
+// readChunk is like readBlock but for chunks.
+func (d *decoder) readChunk(fn func(ch *chunkHeader)) {
 	var ch chunkHeader
-	for totalLen > 0 {
-		d.readChunkHeader(&ch)
-		totalLen -= 10 + int64(ch.dataLen)
-		switch ch.fieldKeyword {
-		case xDataTrnsIndex:
-			// TODO
-			fallthrough
-		default:
-			d.skip(int(ch.dataLen))
+	d.readChunkHeader(&ch)
+	d.readSection(int64(ch.dataLen), func() { fn(&ch) })
+}
+
+func (d *decoder) readSection(n int64, fn func()) {
+	d.checkRemaining(n)
+	parentEnd := d.end
+	d.end = d.pos + n
+	fn()
+	d.skipTo(d.end)
+	d.end = parentEnd
+}
+
+// atBlock reports whether the next bytes in the current block start a block.
+func (d *decoder) atBlock() bool {
+	if d.end-d.pos < int64(len(blockMagic)) {
+		return false
+	}
+	b, err := d.r.Peek(len(blockMagic))
+	if err != nil {
+		d.error(err)
+	}
+	return bytes.Equal(b, blockMagic)
+}
+
+func (d *decoder) checkRemaining(n int64) {
+	if n > d.end-d.pos {
+		d.error(FormatError("data exceeds the enclosing block"))
+	}
+}
+
+// skipTo skips to an absolute offset in the current block.
+func (d *decoder) skipTo(pos int64) {
+	if pos < d.pos {
+		d.error(FormatError("invalid header length"))
+	}
+	d.checkRemaining(pos - d.pos)
+	for d.pos < pos {
+		n, err := d.r.Discard(int(min(pos-d.pos, 1<<30)))
+		d.pos += int64(n)
+		if err != nil {
+			d.error(err)
 		}
 	}
 }
 
-func (d *decoder) decodeCreatorBlock(totalLen int64) {
-	var ch chunkHeader
-	for totalLen > 0 {
-		d.readChunkHeader(&ch)
-		totalLen -= 10 + int64(ch.dataLen)
-		switch ch.fieldKeyword {
-		case crtrFldTitle:
-			d.creator.title = d.readString(int(ch.dataLen))
-		case crtrFldCrtDate:
-			d.creator.creationDate = time.Unix(int64(d.readUint32()), 0)
-		case crtrFldModDate:
-			d.creator.modificationDate = time.Unix(int64(d.readUint32()), 0)
-		case crtrFldArtist:
-			d.creator.artist = d.readString(int(ch.dataLen))
-		case crtrFldCpyrght:
-			d.creator.copyright = d.readString(int(ch.dataLen))
-		case crtrFldDesc:
-			d.creator.description = d.readString(int(ch.dataLen))
-		case crtrFldAppID:
-			d.creator.appID = d.readUint32()
-		case crtrFldAppVer:
-			d.creator.appVersion = d.readUint32()
-		default:
-			d.skip(int(ch.dataLen))
-		}
-	}
-}
-
-func (d *decoder) skip(n int) {
-	_, err := d.r.Discard(n)
+func (d *decoder) read(b []byte) {
+	d.checkRemaining(int64(len(b)))
+	n, err := io.ReadFull(d.r, b)
+	d.pos += int64(n)
 	if err != nil {
 		d.error(err)
 	}
 }
 
-func (d *decoder) read(b []byte) {
-	if _, err := io.ReadFull(d.r, b); err != nil {
-		d.error(err)
-	}
-}
-
+// readRect reads a rectangle without validating it. The result may not be well
+// formed.
 func (d *decoder) readRect() image.Rectangle {
 	d.read(d.tmpBuf[:16])
-	return image.Rect(
-		int(int32(decodeUint32(d.tmpBuf[:4]))),
-		int(int32(decodeUint32(d.tmpBuf[4:8]))),
-		int(int32(decodeUint32(d.tmpBuf[8:12]))),
-		int(int32(decodeUint32(d.tmpBuf[12:16]))),
-	)
+	return image.Rectangle{
+		Min: image.Point{
+			X: int(int32(decodeUint32(d.tmpBuf[:4]))),
+			Y: int(int32(decodeUint32(d.tmpBuf[4:8]))),
+		},
+		Max: image.Point{
+			X: int(int32(decodeUint32(d.tmpBuf[8:12]))),
+			Y: int(int32(decodeUint32(d.tmpBuf[12:16]))),
+		},
+	}
 }
 
 func (d *decoder) readString(n int) string {
 	// sanity check
-	if n > 1024 {
+	if n < 0 || n > 1024 {
 		d.error(FormatError("bad string length"))
 	}
 	if cap(d.tmpBuf) < n {
@@ -579,11 +728,8 @@ func (d *decoder) readString(n int) string {
 }
 
 func (d *decoder) readByte() byte {
-	b, err := d.r.ReadByte()
-	if err != nil {
-		d.error(err)
-	}
-	return b
+	d.read(d.tmpBuf[:1])
+	return d.tmpBuf[0]
 }
 
 func (d *decoder) readUint16() uint16 {
@@ -607,7 +753,6 @@ func (d *decoder) decodeChunkHeader(buf []byte, ch *chunkHeader) {
 	}
 	ch.fieldKeyword = decodeUint16(buf[4:6])
 	ch.dataLen = decodeUint32(buf[6:10])
-	// fmt.Printf("CHUNK %+v\n", ch)
 }
 
 // readBlockHeader reads the next block from the file. it accepts a block
@@ -626,7 +771,6 @@ func (d *decoder) readBlockHeader(bh *blockHeader) {
 		d.error(FormatError("bad block magic"))
 	}
 	bh.id = blockID(decodeUint16(d.tmpBuf[4:6]))
-	// fmt.Printf("BLOCK %s %+v\n", bh.id, bh)
 }
 
 func decodeUint16(b []byte) uint16 {

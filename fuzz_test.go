@@ -2,6 +2,7 @@ package psp
 
 import (
 	"bytes"
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -24,18 +25,32 @@ func FuzzDecode(f *testing.F) {
 	}
 
 	f.Fuzz(func(t *testing.T, data []byte) {
-		cfg, err := DecodeConfig(bytes.NewReader(data))
-		if err != nil {
+		if _, err := DecodeConfig(bytes.NewReader(data)); err != nil {
+			if errors.As(err, new(internalError)) {
+				t.Fatal(err)
+			}
 			return
 		}
-		_ = cfg
 
 		img, err := Decode(bytes.NewReader(data))
 		if err != nil {
+			if errors.As(err, new(internalError)) {
+				t.Fatal(err)
+			}
 			if img != nil {
 				t.Fatal("img != nil on error")
 			}
 			return
+		}
+		if img == nil {
+			t.Fatal("img == nil without an error")
+		}
+		// Sample the pixels, since visiting all of them is slow for large images.
+		b := img.Bounds()
+		for y := b.Min.Y; y < b.Max.Y; y += 1 + b.Dy()/64 {
+			for x := b.Min.X; x < b.Max.X; x += 1 + b.Dx()/64 {
+				img.At(x, y)
+			}
 		}
 	})
 }

@@ -175,7 +175,7 @@ const (
 
 // Extended data field types (PSPExtendedDataID)
 const (
-	xDataTrnsIndex = iota // Transparency index field
+	xDataTrnsIndex = iota //nolint:unused // Transparency index field
 )
 
 // Creator field types (PSPCreatorFieldID)
