@@ -23,6 +23,7 @@ type testFile struct {
 	comp          compression
 	depth         uint16
 	planes        uint16
+	grayscale     bool
 	palette       int // number of colors, no color block if 0
 	rect, saved   [4]int32
 	channels      []testChannel
@@ -43,7 +44,10 @@ func newTestFile(depth uint16, channels ...testChannel) testFile {
 		rect: [4]int32{0, 0, 2, 2}, saved: [4]int32{0, 0, 2, 2},
 		channels: channels,
 	}
-	if depth == 8 {
+	switch depth {
+	case 1:
+		f.palette = 2
+	case 8:
 		f.palette = 4
 	}
 	return f
@@ -71,7 +75,13 @@ func (f *testFile) header() []byte {
 	h = le.AppendUint16(h, uint16(f.comp))
 	h = le.AppendUint16(h, f.depth)
 	h = le.AppendUint16(h, f.planes)
-	h = append(h, make([]byte, 13)...)
+	h = le.AppendUint32(h, 0) // color count
+	if f.grayscale {
+		h = append(h, 1)
+	} else {
+		h = append(h, 0)
+	}
+	h = append(h, make([]byte, 8)...)
 	h = le.AppendUint16(h, 1) // layer count
 	return append(b, f.block(imageBlock, len(h), h)...)
 }
@@ -251,15 +261,121 @@ func TestDecodeLargeChannels(t *testing.T) {
 			if want := image.Rect(0, 0, width, height); img.Bounds() != want {
 				t.Errorf("bounds = %v, want %v", img.Bounds(), want)
 			}
-			if typ, pix := pixels(t, img); typ != "RGBA" || !bytes.Equal(pix, want) {
+			if typ, pix := pixels(t, img); typ != "NRGBA" || !bytes.Equal(pix, want) {
 				t.Errorf("wrong pixels in %s image", typ)
 			}
 		})
 	}
 }
 
+func TestDecodeFormats(t *testing.T) {
+	const w, h = 2, 1
+	setGray := func(f *testFile) { f.grayscale = true }
+	mask := func(data ...byte) testChannel {
+		return testChannel{bitmap: dibTransMask, data: data}
+	}
+	color := func(red, green, blue []byte) []testChannel {
+		return []testChannel{
+			{channel: channelRed, data: red},
+			{channel: channelGreen, data: green},
+			{channel: channelBlue, data: blue},
+		}
+	}
+	color24 := color([]byte{1, 2}, []byte{3, 4}, []byte{5, 6})
+	color48 := color([]byte{1, 2, 3, 4}, []byte{5, 6, 7, 8}, []byte{9, 10, 11, 12})
+
+	tests := []struct {
+		name     string
+		depth    uint16
+		setup    func(*testFile)
+		channels []testChannel
+		typ      string
+		want     []byte
+	}{
+		{"gray8", 8, setGray, []testChannel{gray(7, 200)}, "Gray", []byte{7, 200}},
+		{"gray8 ignores palette", 8, func(f *testFile) {
+			f.grayscale = true
+			f.palette = 1
+		}, []testChannel{gray(7, 200)}, "Gray", []byte{7, 200}},
+		{"gray8 mask", 8, setGray, []testChannel{gray(7, 200), mask(0, 128)}, "NRGBA", []byte{7, 7, 7, 0, 200, 200, 200, 128}},
+		{"paletted mask", 8, nil, []testChannel{gray(3, 1), mask(10, 255)}, "NRGBA", []byte{3, 3, 3, 10, 1, 1, 1, 255}},
+		{"mask before image", 8, nil, []testChannel{mask(10, 255), gray(3, 1)}, "NRGBA", []byte{3, 3, 3, 10, 1, 1, 1, 255}},
+		{"bilevel mask", 1, nil, []testChannel{gray(0x40, 0, 0, 0), mask(10, 255)}, "NRGBA", []byte{0, 0, 0, 10, 1, 1, 1, 255}},
+		{"gray16 8-bit mask", 16, setGray, []testChannel{gray(1, 2, 3, 4), mask(5, 6)}, "NRGBA64",
+			[]byte{2, 1, 2, 1, 2, 1, 5, 5, 4, 3, 4, 3, 4, 3, 6, 6}},
+		{"gray16 16-bit mask", 16, setGray, []testChannel{gray(1, 2, 3, 4), mask(5, 6, 7, 8)}, "NRGBA64",
+			[]byte{2, 1, 2, 1, 2, 1, 6, 5, 4, 3, 4, 3, 4, 3, 8, 7}},
+		{"24-bit", 24, nil, color24, "NRGBA", []byte{1, 3, 5, 255, 2, 4, 6, 255}},
+		{"24-bit mask", 24, nil, append(color24[:3:3], mask(0, 9)), "NRGBA", []byte{1, 3, 5, 0, 2, 4, 6, 9}},
+		{"48-bit", 48, nil, color48, "NRGBA64",
+			[]byte{2, 1, 6, 5, 10, 9, 255, 255, 4, 3, 8, 7, 12, 11, 255, 255}},
+		{"48-bit 8-bit mask", 48, nil, append(color48[:3:3], mask(0, 9)), "NRGBA64",
+			[]byte{2, 1, 6, 5, 10, 9, 0, 0, 4, 3, 8, 7, 12, 11, 9, 9}},
+		{"48-bit 16-bit mask", 48, nil, append(color48[:3:3], mask(1, 2, 3, 4)), "NRGBA64",
+			[]byte{2, 1, 6, 5, 10, 9, 2, 1, 4, 3, 8, 7, 12, 11, 4, 3}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			f := newTestFile(tt.depth, tt.channels...)
+			f.width, f.height = w, h
+			f.rect = [4]int32{0, 0, w, h}
+			f.saved = f.rect
+			if tt.setup != nil {
+				tt.setup(&f)
+			}
+			img, err := Decode(bytes.NewReader(f.bytes()))
+			if err != nil {
+				t.Fatal(err)
+			}
+			typ, pix := pixels(t, img)
+			if typ != tt.typ || !bytes.Equal(pix, tt.want) {
+				t.Errorf("got %s %v, want %s %v", typ, pix, tt.typ, tt.want)
+			}
+		})
+	}
+}
+
+func TestDecodeBilevelStride(t *testing.T) {
+	for _, width := range []int{1, 7, 8, 9, 31, 32, 33, 80} {
+		const height = 3
+		stride := (width + 31) / 32 * 4
+		data := make([]byte, stride*height)
+		want := make([]byte, width*height)
+		for y := range height {
+			for x := range width {
+				if (x+y)%3 == 0 {
+					want[y*width+x] = 1
+					data[y*stride+x/8] |= 0x80 >> (x % 8)
+				}
+			}
+		}
+		f := newTestFile(1, gray(data...))
+		f.width, f.height = int32(width), height
+		f.rect = [4]int32{0, 0, int32(width), height}
+		f.saved = f.rect
+		img, err := Decode(bytes.NewReader(f.bytes()))
+		if err != nil {
+			t.Fatalf("width %d: %v", width, err)
+		}
+		if typ, pix := pixels(t, img); typ != "Paletted" || !bytes.Equal(pix, want) {
+			t.Errorf("width %d: got %s %v, want %v", width, typ, pix, want)
+		}
+	}
+}
+
+func TestDecodeUnsupportedDepth(t *testing.T) {
+	for _, depth := range []uint16{0, 4, 32, 64} {
+		f := newTestFile(depth, gray(0, 1, 2, 3))
+		_, err := Decode(bytes.NewReader(f.bytes()))
+		if !errors.As(err, new(UnsupportedError)) {
+			t.Errorf("depth %d: error = %v, want an UnsupportedError", depth, err)
+		}
+	}
+}
+
 func TestDecodeMalformed(t *testing.T) {
 	valid := gray(0, 1, 2, 3)
+	transMask := testChannel{bitmap: dibTransMask, data: valid.data}
 	badChecksum := deflate(t, []byte{0, 1, 2, 3})
 	badChecksum[len(badChecksum)-1] ^= 0xff
 	rle := func(f *testFile) { f.comp = compressionRLE }
@@ -295,6 +411,10 @@ func TestDecodeMalformed(t *testing.T) {
 		{"unknown channel", newTestFile(24, testChannel{channel: 9, data: valid.data}), nil, "unexpected channel type"},
 		{"duplicate channel", newTestFile(8, valid, valid), nil, "duplicate channel"},
 		{"missing channel", newTestFile(24, testChannel{channel: channelRed, data: valid.data}), nil, "missing channel"},
+		{"duplicate mask", newTestFile(8, valid, transMask, transMask), nil, "duplicate transparency mask"},
+		{"mask length", newTestFile(8, valid, testChannel{bitmap: dibTransMask, data: []byte{1}}), nil, "wrong amount of channel data"},
+		{"bilevel without row padding", newTestFile(1, gray(0, 0)), nil, "wrong amount of channel data"},
+		{"bilevel palette index", newTestFile(1, gray(0x40, 0, 0, 0, 0, 0, 0, 0)), func(f *testFile) { f.palette = 1 }, "palette index out of range"},
 		{"uncompressed length", newTestFile(8, gray(0, 1, 2)), nil, "wrong amount of channel data"},
 		{"compressed length exceeds block", newTestFile(8, testChannel{data: valid.data, lenDiff: 100}), nil, "channel data exceeds block"},
 		{"rle repeat overflow", newTestFile(8, gray(255, 1)), rle, "RLE run exceeds layer"},

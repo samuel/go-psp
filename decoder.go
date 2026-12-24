@@ -15,6 +15,7 @@ import (
 	"io"
 	"math"
 	"runtime"
+	"slices"
 	"strings"
 	"time"
 )
@@ -249,13 +250,14 @@ func (d *decoder) readImageBlock(bh *blockHeader) {
 		}
 	} else {
 		switch d.bitDepth {
-		// case 1: // TODO: not sure how to decode this properly
+		case 1, 8:
+			d.colorModel = color.RGBAModel
 		case 16:
 			d.colorModel = color.Gray16Model
-		case 8, 24:
-			d.colorModel = color.RGBAModel
-		case 48, 64:
-			d.colorModel = color.RGBA64Model
+		case 24:
+			d.colorModel = color.NRGBAModel
+		case 48:
+			d.colorModel = color.NRGBA64Model
 		default:
 			d.error(UnsupportedError(fmt.Sprintf("unsupported bit depth %d", d.bitDepth)))
 		}
@@ -287,7 +289,7 @@ func (d *decoder) decode() image.Image {
 			case creatorBlock:
 				d.decodeCreatorBlock()
 			case colorBlock:
-				if d.bitDepth <= 8 {
+				if d.paletted() {
 					d.decodeColorBlock()
 				}
 			case layerStartBlock:
@@ -296,6 +298,11 @@ func (d *decoder) decode() image.Image {
 		})
 	}
 	return img
+}
+
+// paletted reports whether pixels are indexes into a palette.
+func (d *decoder) paletted() bool {
+	return d.bitDepth <= 8 && !d.grayscale
 }
 
 func (d *decoder) decodeColorBlock() {
@@ -342,6 +349,7 @@ func (d *decoder) decodeLayer(bh *blockHeader) image.Image {
 
 	// Image channels, indexed by channel type.
 	var channels [4][]byte
+	var mask []byte
 	var found bool
 	for d.pos < d.end {
 		d.readBlock(func(bh *blockHeader) {
@@ -349,26 +357,29 @@ func (d *decoder) decodeLayer(bh *blockHeader) image.Image {
 				return
 			}
 			ch := d.readChannelInfo(bh)
-			// TODO: ignoring other bitmap types (e.g. mask)
-			if ch.bitmapType != dibImage || layer.savedRect.Dx() == 0 || layer.savedRect.Dy() == 0 {
+			if layer.savedRect.Dx() == 0 || layer.savedRect.Dy() == 0 {
 				return
 			}
-			first, last := d.imageChannels()
-			if ch.channelType < first || ch.channelType > last {
-				d.error(FormatError(fmt.Sprintf("unexpected channel type %s", ch.channelType)))
-			}
-			if channels[ch.channelType] != nil {
-				d.error(FormatError(fmt.Sprintf("duplicate channel %s", ch.channelType)))
-			}
-			if !found {
+			switch ch.bitmapType {
+			case dibImage:
+				first, last := d.imageChannels()
+				if ch.channelType < first || ch.channelType > last {
+					d.error(FormatError(fmt.Sprintf("unexpected channel type %s", ch.channelType)))
+				}
+				if channels[ch.channelType] != nil {
+					d.error(FormatError(fmt.Sprintf("duplicate channel %s", ch.channelType)))
+				}
 				d.checkLayerRect(&layer)
+				channels[ch.channelType] = d.readChannelData(int64(ch.compressedLen), d.channelSize(layer.savedRect))
 				found = true
+			case dibTransMask:
+				if mask != nil {
+					d.error(FormatError("duplicate transparency mask"))
+				}
+				d.checkLayerRect(&layer)
+				mask = d.readMask(int64(ch.compressedLen), layer.savedRect)
 			}
-			size := int64(layer.savedRect.Dx()) * int64(layer.savedRect.Dy())
-			if d.bitDepth >= 16 && d.bitDepth != 24 {
-				size *= 2
-			}
-			channels[ch.channelType] = d.readChannelData(int64(ch.compressedLen), size)
+			// TODO: ignoring other bitmap types (e.g. user mask)
 		})
 	}
 	if !found {
@@ -380,7 +391,39 @@ func (d *decoder) decodeLayer(bh *blockHeader) image.Image {
 			d.error(FormatError(fmt.Sprintf("missing channel %s", ct)))
 		}
 	}
-	return d.newImage(layer.savedRect, &channels)
+	img := d.newImage(layer.savedRect, &channels)
+	if mask != nil {
+		img = applyMask(img, mask)
+	}
+	return img
+}
+
+// channelSize returns the size in bytes of an uncompressed image channel.
+func (d *decoder) channelSize(r image.Rectangle) int64 {
+	width, height := int64(r.Dx()), int64(r.Dy())
+	switch d.bitDepth {
+	case 1:
+		return bilevelStride(width) * height
+	case 16, 48:
+		return width * height * 2
+	}
+	return width * height
+}
+
+// bilevelStride returns the number of bytes in a row of 1-bit pixels, which is
+// padded to a multiple of 4.
+func bilevelStride(width int64) int64 {
+	return (width + 31) / 32 * 4
+}
+
+// readMask reads a transparency mask and returns it with 8 bits per pixel, or
+// 16 bits in little-endian order if that is how it is stored.
+func (d *decoder) readMask(compressedLen int64, r image.Rectangle) []byte {
+	size := int64(r.Dx()) * int64(r.Dy())
+	if d.bitDepth == 16 || d.bitDepth == 48 {
+		return d.readChannelData(compressedLen, size, size*2)
+	}
+	return d.readChannelData(compressedLen, size)
 }
 
 // imageChannels returns the range of channel types that make up an image.
@@ -470,53 +513,54 @@ func (d *decoder) readChannelInfo(bh *blockHeader) channelInfo {
 }
 
 // readChannelData reads and decompresses the data of a channel, which must
-// decompress to exactly size bytes. The buffer grows with the data so that a
-// small file can not cause a large allocation.
-func (d *decoder) readChannelData(compressedLen, size int64) []byte {
+// decompress to exactly one of the given sizes, in increasing order. The buffer
+// grows with the data so that a small file can not cause a large allocation.
+func (d *decoder) readChannelData(compressedLen int64, sizes ...int64) []byte {
 	if compressedLen > d.end-d.pos {
 		d.error(FormatError("channel data exceeds block"))
 	}
+	maxSize := sizes[len(sizes)-1]
 	var data []byte
 	switch d.comp {
 	case compressionLZ77:
-		data = d.readLZ77(compressedLen, size)
+		data = d.readLZ77(compressedLen, maxSize)
 	case compressionRLE:
-		data = d.readRLE(compressedLen, size)
+		data = d.readRLE(compressedLen, maxSize)
 	case compressionNone:
-		if compressedLen != size {
+		if !slices.Contains(sizes, compressedLen) {
 			d.error(FormatError("wrong amount of channel data"))
 		}
 		var buf bytes.Buffer
-		n, err := io.CopyN(&buf, d.r, size)
+		n, err := io.CopyN(&buf, d.r, compressedLen)
 		d.pos += n
 		if err != nil {
 			d.error(err)
 		}
 		data = buf.Bytes()
 	}
-	if int64(len(data)) != size {
+	if !slices.Contains(sizes, int64(len(data))) {
 		d.error(FormatError("wrong amount of channel data"))
 	}
 	return data
 }
 
-func (d *decoder) readLZ77(compressedLen, size int64) []byte {
+func (d *decoder) readLZ77(compressedLen, maxSize int64) []byte {
 	lr := &io.LimitedReader{R: d.r, N: compressedLen}
 	zr, err := zlib.NewReader(lr)
 	if err != nil {
 		d.error(err)
 	}
-	// Reading past the expected size detects excess data and makes the zlib
+	// Reading past the maximum size detects excess data and makes the zlib
 	// reader verify the checksum.
 	var buf bytes.Buffer
-	if _, err := io.Copy(&buf, io.LimitReader(zr, size+1)); err != nil {
+	if _, err := io.Copy(&buf, io.LimitReader(zr, maxSize+1)); err != nil {
 		d.error(err)
 	}
 	d.pos += compressedLen - lr.N
 	return buf.Bytes()
 }
 
-func (d *decoder) readRLE(compressedLen, size int64) []byte {
+func (d *decoder) readRLE(compressedLen, maxSize int64) []byte {
 	var buf []byte
 	for n := compressedLen; n > 0; {
 		run := int64(d.readByte())
@@ -529,7 +573,7 @@ func (d *decoder) readRLE(compressedLen, size int64) []byte {
 		if inputLen > n {
 			d.error(FormatError("RLE run exceeds channel data"))
 		}
-		if run > size-int64(len(buf)) {
+		if run > maxSize-int64(len(buf)) {
 			d.error(FormatError("RLE run exceeds layer"))
 		}
 		var tmp [128]byte
@@ -549,19 +593,23 @@ func (d *decoder) readRLE(compressedLen, size int64) []byte {
 func (d *decoder) newImage(r image.Rectangle, channels *[4][]byte) image.Image {
 	composite := channels[channelComposite]
 	switch d.bitDepth {
-	case 8:
+	case 1, 8:
+		if d.grayscale {
+			return &image.Gray{Pix: composite, Stride: r.Dx(), Rect: r}
+		}
 		if d.palette == nil {
-			if d.grayscale {
-				d.error(UnsupportedError("8-bit grayscale without a palette"))
-			}
 			d.error(FormatError("missing palette"))
 		}
-		for _, b := range composite {
+		pix := composite
+		if d.bitDepth == 1 {
+			pix = unpackBilevel(composite, r.Dx(), r.Dy())
+		}
+		for _, b := range pix {
 			if int(b) >= len(d.palette) {
 				d.error(FormatError("palette index out of range"))
 			}
 		}
-		return &image.Paletted{Pix: composite, Stride: r.Dx(), Rect: r, Palette: d.palette}
+		return &image.Paletted{Pix: pix, Stride: r.Dx(), Rect: r, Palette: d.palette}
 	case 16:
 		img := image.NewGray16(r)
 		for i := 0; i < len(composite); i += 2 {
@@ -570,14 +618,14 @@ func (d *decoder) newImage(r image.Rectangle, channels *[4][]byte) image.Image {
 		}
 		return img
 	case 24:
-		img := image.NewRGBA(r)
+		img := image.NewNRGBA(r)
 		red, green, blue := channels[channelRed], channels[channelGreen], channels[channelBlue]
 		for i := range red {
 			copy(img.Pix[i*4:], []byte{red[i], green[i], blue[i], 255})
 		}
 		return img
-	case 48, 64:
-		img := image.NewRGBA64(r)
+	case 48:
+		img := image.NewNRGBA64(r)
 		red, green, blue := channels[channelRed], channels[channelGreen], channels[channelBlue]
 		for i := 0; i < len(red); i += 2 {
 			copy(img.Pix[i*4:], []byte{
@@ -591,6 +639,69 @@ func (d *decoder) newImage(r image.Rectangle, channels *[4][]byte) image.Image {
 	}
 	d.error(UnsupportedError(fmt.Sprintf("unsupported bit depth %d", d.bitDepth)))
 	return nil
+}
+
+// unpackBilevel converts 1-bit pixels, most significant bit first, to one byte
+// per pixel.
+func unpackBilevel(data []byte, width, height int) []byte {
+	stride := int(bilevelStride(int64(width)))
+	pix := make([]byte, width*height)
+	for y := range height {
+		row := data[y*stride:]
+		for x := range width {
+			pix[y*width+x] = row[x/8] >> (7 - x%8) & 1
+		}
+	}
+	return pix
+}
+
+// applyMask returns an image with the alpha channel taken from a mask that has
+// 1 byte per pixel, or 2 in little-endian order. The image must be opaque and
+// is reused if possible.
+func applyMask(img image.Image, mask []byte) image.Image {
+	r := img.Bounds()
+	n := r.Dx() * r.Dy()
+	alpha := func(i int) (hi, lo byte) {
+		if len(mask) == n {
+			return mask[i], mask[i]
+		}
+		return mask[i*2+1], mask[i*2]
+	}
+
+	switch src := img.(type) {
+	case *image.Gray16:
+		dst := image.NewNRGBA64(r)
+		for i := range n {
+			hi, lo := src.Pix[i*2], src.Pix[i*2+1]
+			copy(dst.Pix[i*8:], []byte{hi, lo, hi, lo, hi, lo})
+		}
+		img = dst
+	case *image.Gray:
+		dst := image.NewNRGBA(r)
+		for i, y := range src.Pix {
+			copy(dst.Pix[i*4:], []byte{y, y, y})
+		}
+		img = dst
+	case *image.Paletted:
+		dst := image.NewNRGBA(r)
+		for i, index := range src.Pix {
+			c := src.Palette[index].(color.RGBA)
+			copy(dst.Pix[i*4:], []byte{c.R, c.G, c.B})
+		}
+		img = dst
+	}
+
+	switch dst := img.(type) {
+	case *image.NRGBA:
+		for i := range n {
+			dst.Pix[i*4+3], _ = alpha(i)
+		}
+	case *image.NRGBA64:
+		for i := range n {
+			dst.Pix[i*8+6], dst.Pix[i*8+7] = alpha(i)
+		}
+	}
+	return img
 }
 
 func (d *decoder) dump(n int) {
