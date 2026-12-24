@@ -24,7 +24,8 @@ Supported files:
 - Raster layers with offsets, opacity, transparency masks, user masks and blend modes
 
 Visible layers are combined into one image. A file with one opaque layer that covers the canvas keeps
-its native type, such as `*image.Paletted`. Other files decode to `*image.NRGBA`, or `*image.NRGBA64`
+its native type, such as `*image.Paletted`. The transparent color of a paletted image, if it has one, has
+an alpha of 0 in the palette. Other files decode to `*image.NRGBA`, or `*image.NRGBA64`
 if they have 16 bits per component.
 
 Files with layers that are not supported decode to the composite image that Paint Shop Pro embeds in the

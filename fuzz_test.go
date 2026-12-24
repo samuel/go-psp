@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"testing"
 )
 
@@ -34,6 +35,11 @@ func FuzzDecode(f *testing.F) {
 		}
 		f.Add(withVectorLayer(f, data)) // decodes to the embedded composite
 	}
+
+	transparent := newTestFile(8, gray(0, 1, 2, 3))
+	f.Add(slices.Concat(transparent.header(),
+		transparent.block(extendedDataBlock, 0, extendedField(xDataTrnsIndex, 2, 0)),
+		transparent.colorBlock(), transparent.layerBank()))
 
 	f.Fuzz(func(t *testing.T, data []byte) {
 		cfg, err := DecodeConfig(bytes.NewReader(data))

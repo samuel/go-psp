@@ -21,6 +21,7 @@ import (
 var (
 	fileMagic  = []byte("Paint Shop Pro Image File\n\x1a\x00\x00\x00\x00\x00")
 	blockMagic = []byte("~BK\x00")
+	fieldMagic = []byte("~FL\x00")
 )
 
 // Limits on the size of the canvas and of each layer.
@@ -40,6 +41,7 @@ type decoder struct {
 	bitDepth     uint16
 	grayscale    bool
 	palette      color.Palette
+	transparent  int  // palette index of the transparent color, -1 if there is none
 	configOnly   bool // skip channel data
 	tmpBuf       []byte
 
@@ -154,9 +156,10 @@ func catchErrors(err *error) {
 
 func newDecoder(r io.Reader) *decoder {
 	d := &decoder{
-		r:      bufio.NewReader(r),
-		end:    math.MaxInt64,
-		tmpBuf: make([]byte, 64),
+		r:           bufio.NewReader(r),
+		end:         math.MaxInt64,
+		transparent: -1,
+		tmpBuf:      make([]byte, 64),
 	}
 	d.readHeader()
 	return d
@@ -303,10 +306,15 @@ func (d *decoder) decodeRasterLayers(add func(*rasterLayer)) {
 				if d.paletted() {
 					d.decodeColorBlock()
 				}
+			case extendedDataBlock:
+				if d.paletted() {
+					d.decodeExtendedData()
+				}
 			case compositeImageBankBlock:
 				// The layers that decide whether it is needed come later.
 				d.compositeBank = d.readBytes(int64(bh.dataLen))
 			case layerStartBlock:
+				d.applyTransparentIndex()
 				found = d.decodeLayerBank(add)
 			}
 		})
@@ -340,6 +348,38 @@ func (d *decoder) decodeColorBlock() {
 			A: 255, // the last value isn't actually alpha but rather always 0
 		}
 	}
+}
+
+// decodeExtendedData reads the transparency index. The rest of the block is
+// ignored if it is malformed, since it has only metadata.
+func (d *decoder) decodeExtendedData() {
+	const headerLen = 10
+	for d.end-d.pos >= headerLen {
+		d.read(d.tmpBuf[:headerLen])
+		if !bytes.Equal(d.tmpBuf[:4], fieldMagic) {
+			return
+		}
+		id := extendedDataID(binary.LittleEndian.Uint16(d.tmpBuf[4:6]))
+		end := d.pos + int64(binary.LittleEndian.Uint32(d.tmpBuf[6:10]))
+		if end > d.end {
+			return
+		}
+		if id == xDataTrnsIndex && end-d.pos >= 2 {
+			d.transparent = int(d.readUint16())
+		}
+		d.skipTo(end)
+	}
+}
+
+// applyTransparentIndex makes a color of the palette transparent. An index
+// outside the palette is ignored.
+func (d *decoder) applyTransparentIndex() {
+	if d.transparent < 0 || d.transparent >= len(d.palette) {
+		return
+	}
+	c := color.NRGBAModel.Convert(d.palette[d.transparent]).(color.NRGBA)
+	c.A = 0
+	d.palette[d.transparent] = c
 }
 
 // decodeLayerBank reports whether any layer has pixels, including hidden ones.
@@ -719,10 +759,10 @@ func unpackBilevel(data []byte, width, height int) []byte {
 	return pix
 }
 
-// toNRGBA converts an opaque image to NRGBA or NRGBA64, with the alpha channel
-// taken from a mask that has 1 byte per pixel, or 2 in little-endian order.
-// Without a mask the alpha channel is not changed. The image is reused if
-// possible.
+// toNRGBA converts an image to NRGBA or NRGBA64, with the alpha channel taken
+// from a mask that has 1 byte per pixel, or 2 in little-endian order. Without a
+// mask the alpha channel is not changed. Pixels with a transparent palette color
+// are transparent in either case. The image is reused if possible.
 func toNRGBA(img image.Image, mask []byte) image.Image {
 	r := img.Bounds()
 	n := r.Dx() * r.Dy()
@@ -759,10 +799,15 @@ func toNRGBA(img image.Image, mask []byte) image.Image {
 	case *image.Paletted:
 		dst := image.NewNRGBA(r)
 		for i, index := range src.Pix {
-			c := src.Palette[index].(color.RGBA)
-			copy(dst.Pix[i*4:], []byte{c.R, c.G, c.B})
+			switch c := src.Palette[index].(type) {
+			case color.RGBA:
+				a, _ := alpha(i)
+				copy(dst.Pix[i*4:], []byte{c.R, c.G, c.B, a})
+			case color.NRGBA: // the transparent color
+				copy(dst.Pix[i*4:], []byte{c.R, c.G, c.B, c.A})
+			}
 		}
-		img = dst
+		return dst
 	}
 
 	switch dst := img.(type) {

@@ -190,11 +190,14 @@ const (
 )
 
 // Extended data field types (PSPExtendedDataID)
-type extendedDataID uint16 //nolint:unused // documents the format
+type extendedDataID uint16
 
 //nolint:unused // documents the format
 const (
 	xDataTrnsIndex extendedDataID = iota // Transparency index field
+	xDataGrid                            // Image grid information (since PSP7)
+	xDataGuide                           // Image guide information (since PSP7)
+	xDataExif                            // Image Exif information (since PSP8)
 )
 
 // Creator field types (PSPCreatorFieldID)
