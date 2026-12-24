@@ -96,7 +96,7 @@ const (
 var bitmapTypes = map[bitmapType]string{
 	dibImage:              "dibImage",
 	dibTransMask:          "dibTransMask",
-	dibUserMask:           "dibUserMAsk",
+	dibUserMask:           "dibUserMask",
 	dibSelection:          "dibSelection",
 	dibAlphaMask:          "dibAlphaMask",
 	dibThumbnail:          "dibThumbnail",
@@ -141,8 +141,9 @@ func (ct channelType) String() string {
 }
 
 // Possible metrics used to measure resolution. (PSP_METRIC)
-type metric byte
+type metric byte //nolint:unused // documents the format
 
+//nolint:unused // documents the format
 const (
 	metricUndefined metric = iota
 	metricInch
@@ -156,44 +157,60 @@ const (
 	compressionNone compression = iota
 	compressionRLE
 	compressionLZ77
+	compressionJPEG // only used by thumbnail and composite images (since PSP6)
 )
 
 // Picture tube placement mode (TubePlacementMode)
+type tubePlacementMode uint16 //nolint:unused // documents the format
+
+//nolint:unused // documents the format
 const (
-	tpmRandom   = iota // Place tube images in random intervals
-	tpmConstant        // Place tube images in constant intervals
+	tpmRandom   tubePlacementMode = iota // Place tube images in random intervals
+	tpmConstant                          // Place tube images in constant intervals
 )
 
 // Picture tube selection mode (TubeSelectionMode)
+type tubeSelectionMode uint16 //nolint:unused // documents the format
+
+//nolint:unused // documents the format
 const (
-	tsmRandom      = iota // Randomly select the next image in tube to display
-	tsmIncremental        // Select each tube image in turn
-	tsmAngular            // Select image based on cursor direction
-	tsmPressure           // Select image based on pressure (from pressure-sensitive pad)
-	tsmVelocity           // Select image based on cursor speed/* Extended data field types.
+	tsmRandom      tubeSelectionMode = iota // Randomly select the next image in tube to display
+	tsmIncremental                          // Select each tube image in turn
+	tsmAngular                              // Select image based on cursor direction
+	tsmPressure                             // Select image based on pressure (from pressure-sensitive pad)
+	tsmVelocity                             // Select image based on cursor speed
 )
 
 // Extended data field types (PSPExtendedDataID)
+type extendedDataID uint16 //nolint:unused // documents the format
+
+//nolint:unused // documents the format
 const (
-	xDataTrnsIndex = iota //nolint:unused // Transparency index field
+	xDataTrnsIndex extendedDataID = iota // Transparency index field
 )
 
 // Creator field types (PSPCreatorFieldID)
+type creatorFieldID uint16 //nolint:unused // documents the format
+
+//nolint:unused // documents the format
 const (
-	crtrFldTitle   = iota // Image document title field
-	crtrFldCrtDate        // Creation date field
-	crtrFldModDate        // Modification date field
-	crtrFldArtist         // Artist name field
-	crtrFldCpyrght        // Copyright holder name field
-	crtrFldDesc           // Image document description field
-	crtrFldAppID          // Creating app id field
-	crtrFldAppVer         // Creating app version field
+	crtrFldTitle   creatorFieldID = iota // Image document title field
+	crtrFldCrtDate                       // Creation date field
+	crtrFldModDate                       // Modification date field
+	crtrFldArtist                        // Artist name field
+	crtrFldCpyrght                       // Copyright holder name field
+	crtrFldDesc                          // Image document description field
+	crtrFldAppID                         // Creating app id field
+	crtrFldAppVer                        // Creating app version field
 )
 
 // Creator application identifiers (PSPCreatorAppID)
+type creatorAppID uint16 //nolint:unused // documents the format
+
+//nolint:unused // documents the format
 const (
-	creatorAppUnknown      = iota // Creator application unknown
-	creatorAppPaintShopPro        // Creator is Paint Shop Pro
+	creatorAppUnknown      creatorAppID = iota // Creator application unknown
+	creatorAppPaintShopPro                     // Creator is Paint Shop Pro
 )
 
 // Layer types (PSPLayerTypePSP6), used since major version 4

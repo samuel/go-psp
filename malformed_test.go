@@ -30,6 +30,7 @@ type testFile struct {
 }
 
 type testLayer struct {
+	name            string // since version 4
 	typ             layerType
 	hidden          bool
 	opacity         byte
@@ -148,8 +149,9 @@ func (f *testFile) layerBlock(tl *testLayer) []byte {
 
 	var l []byte
 	if f.version >= 4 {
-		l = le.AppendUint32(l, uint32(4+2+len(attrs)))
-		l = le.AppendUint16(l, 0) // name length
+		l = le.AppendUint32(l, uint32(4+2+len(tl.name)+len(attrs)))
+		l = le.AppendUint16(l, uint16(len(tl.name)))
+		l = append(l, tl.name...)
 		l = append(l, attrs...)
 		l = le.AppendUint32(l, 8)
 	} else {
@@ -217,6 +219,7 @@ func TestDecodeSynthetic(t *testing.T) {
 		want  []byte
 	}{
 		{"uncompressed", newTestFile(8, gray(0, 1, 2, 3)), nil, []byte{0, 1, 2, 3}},
+		{"named layer", newTestFile(8, gray(0, 1, 2, 3)), func(f *testFile) { f.name = strings.Repeat("x", 2000) }, []byte{0, 1, 2, 3}},
 		{"other bitmap before image", newTestFile(8, other, gray(0, 1, 2, 3)), nil, []byte{0, 1, 2, 3}},
 		{"other bitmap after image", newTestFile(8, gray(0, 1, 2, 3), other), nil, []byte{0, 1, 2, 3}},
 		{"v3 other bitmap", newTestFile(8, other, gray(0, 1, 2, 3)), func(f *testFile) { f.version = 3 }, []byte{0, 1, 2, 3}},
@@ -510,14 +513,6 @@ func TestDecodeMalformedBlocks(t *testing.T) {
 		b := bytes.Clone(f.header())
 		le.PutUint32(b[42:], 41)
 		checkError(t, append(b, make([]byte, 64)...), "invalid length for general image attributes block")
-	})
-	t.Run("chunk exceeds block", func(t *testing.T) {
-		for _, id := range []blockID{extendedDataBlock, creatorBlock} {
-			chunk := le.AppendUint16(bytes.Clone(chunkMagic), 100)
-			chunk = le.AppendUint32(chunk, 5)
-			b := append(f.header(), f.block(id, 0, chunk)...)
-			checkError(t, append(b, f.layerBank()...), "data exceeds the enclosing block")
-		}
 	})
 	t.Run("channel exceeds layer", func(t *testing.T) {
 		b := f.bytes()

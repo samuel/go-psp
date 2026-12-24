@@ -1,6 +1,7 @@
 package psp
 
 import (
+	"encoding/binary"
 	"image"
 	"math"
 )
@@ -35,7 +36,7 @@ func (m *userMask) at(x, y int) float64 {
 	if len(m.data) == m.rect.Dx()*m.rect.Dy() {
 		v = float64(m.data[i]) / math.MaxUint8
 	} else {
-		v = float64(decodeUint16(m.data[i*2:])) / math.MaxUint16
+		v = float64(binary.LittleEndian.Uint16(m.data[i*2:])) / math.MaxUint16
 	}
 	if m.invert {
 		return 1 - v
@@ -142,9 +143,9 @@ func (c *compositor) draw(l *rasterLayer) {
 func (c *compositor) load(p []byte) (color [3]float64, alpha float64) {
 	if c.wide {
 		for i := range color {
-			color[i] = float64(uint16(p[i*2])<<8|uint16(p[i*2+1])) / math.MaxUint16
+			color[i] = float64(binary.BigEndian.Uint16(p[i*2:])) / math.MaxUint16
 		}
-		return color, float64(uint16(p[6])<<8|uint16(p[7])) / math.MaxUint16
+		return color, float64(binary.BigEndian.Uint16(p[6:])) / math.MaxUint16
 	}
 	for i := range color {
 		color[i] = float64(p[i]) / math.MaxUint8
@@ -156,8 +157,7 @@ func (c *compositor) store(p []byte, color [3]float64, alpha float64) {
 	for i, v := range [4]float64{color[0], color[1], color[2], alpha} {
 		v = min(max(v, 0), 1)
 		if c.wide {
-			n := uint16(math.Round(v * math.MaxUint16))
-			p[i*2], p[i*2+1] = byte(n>>8), byte(n)
+			binary.BigEndian.PutUint16(p[i*2:], uint16(math.Round(v*math.MaxUint16)))
 		} else {
 			p[i] = byte(math.Round(v * math.MaxUint8))
 		}

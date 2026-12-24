@@ -7,7 +7,7 @@ import (
 	"bufio"
 	"bytes"
 	"compress/zlib"
-	"encoding/hex"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"image"
@@ -16,14 +16,11 @@ import (
 	"math"
 	"runtime"
 	"slices"
-	"strings"
-	"time"
 )
 
 var (
 	fileMagic  = []byte("Paint Shop Pro Image File\n\x1a\x00\x00\x00\x00\x00")
 	blockMagic = []byte("~BK\x00")
-	chunkMagic = []byte("~FL\x00")
 )
 
 // Limits on the size of the canvas and of each layer.
@@ -33,80 +30,47 @@ const (
 )
 
 type decoder struct {
-	r              *bufio.Reader
-	pos            int64 // offset of the next byte to read
-	end            int64 // end of the current block or chunk
-	versionMinor   uint16
-	versionMajor   uint16
-	width          int
-	height         int
-	res            float64
-	resMetric      metric
-	comp           compression
-	configOnly     bool // skip channel data
-	bitDepth       uint16
-	planeCount     uint16
-	colorCount     uint32
-	grayscale      bool
-	totalImageSize uint32
-	activeLayer    int32
-	layerCount     uint16
-	xDataTrnsIndex uint16
-	creator        creator
-	palette        color.Palette
-	tmpBuf         []byte
+	r            *bufio.Reader
+	pos          int64 // offset of the next byte to read
+	end          int64 // end of the current block
+	versionMajor uint16
+	width        int
+	height       int
+	comp         compression
+	bitDepth     uint16
+	grayscale    bool
+	palette      color.Palette
+	configOnly   bool // skip channel data
+	tmpBuf       []byte
 }
 
 type blockHeader struct {
 	id      blockID
 	dataLen uint32
-	initLen uint32 // Only for major ver <= 3
-}
-
-type chunkHeader struct {
-	fieldKeyword uint16
-	dataLen      uint32
-}
-
-type creator struct {
-	title            string
-	creationDate     time.Time
-	modificationDate time.Time
-	artist           string
-	copyright        string
-	description      string
-	appID            uint32
-	appVersion       uint32
+	initLen uint32 // only in major version 3
 }
 
 type layer struct {
-	name                  string
-	layerType             layerType
-	rect                  image.Rectangle
-	savedRect             image.Rectangle
-	opacity               byte
-	blendMode             blendMode
-	visible               bool
-	transparencyProtected bool
-	linkGroupID           byte
-	maskRectangle         image.Rectangle
-	savedMaskRectangle    image.Rectangle
-	maskLinked            bool
-	maskDisabled          bool
-	invertMaskOnBlend     bool
-	blendRangeCount       uint16
-	bitmapCount           uint16
-	channelCount          uint16
+	layerType          layerType
+	rect               image.Rectangle
+	savedRect          image.Rectangle
+	opacity            byte
+	blendMode          blendMode
+	visible            bool
+	maskRectangle      image.Rectangle
+	savedMaskRectangle image.Rectangle
+	maskDisabled       bool
+	invertMaskOnBlend  bool
 }
 
-// A FormatError reports that the input is not a valid PCX.
+// A FormatError reports that the input is not a valid PSP file.
 type FormatError string
 
 func (e FormatError) Error() string {
 	return "psp: invalid format: " + string(e)
 }
 
-// An UnsupportedError reports that the variant of the PCX file is not supported.
+// An UnsupportedError reports that the variant of the PSP file is not supported.
 type UnsupportedError string
 
 func (e UnsupportedError) Error() string {
@@ -199,8 +163,7 @@ func (d *decoder) readHeader() {
 	if !bytes.Equal(d.tmpBuf[:32], fileMagic) {
 		d.error(FormatError("not a PSP file"))
 	}
-	d.versionMajor = decodeUint16(d.tmpBuf[32:34])
-	d.versionMinor = decodeUint16(d.tmpBuf[34:36])
+	d.versionMajor = binary.LittleEndian.Uint16(d.tmpBuf[32:34])
 	if d.versionMajor < 3 {
 		d.error(UnsupportedError("only major versions >= 3 are supported"))
 	}
@@ -224,23 +187,19 @@ func (d *decoder) readImageBlock(bh *blockHeader) {
 	}
 	buf := d.tmpBuf[:38]
 	d.read(buf)
-	d.width = int(int32(decodeUint32(buf[0:4])))
-	d.height = int(int32(decodeUint32(buf[4:8])))
-	d.res = math.Float64frombits(decodeUint64(buf[8:16]))
-	d.resMetric = metric(buf[16])
-	d.comp = compression(decodeUint16(buf[17:19]))
-	d.bitDepth = decodeUint16(buf[19:21])
-	d.planeCount = decodeUint16(buf[21:23])
-	d.colorCount = decodeUint32(buf[23:27])
+	d.width = int(int32(binary.LittleEndian.Uint32(buf[0:4])))
+	d.height = int(int32(binary.LittleEndian.Uint32(buf[4:8])))
+	// buf[8:17] is the resolution
+	d.comp = compression(binary.LittleEndian.Uint16(buf[17:19]))
+	d.bitDepth = binary.LittleEndian.Uint16(buf[19:21])
+	planeCount := binary.LittleEndian.Uint16(buf[21:23])
+	// buf[23:27] is the number of colors
 	d.grayscale = buf[27] == 1
-	d.totalImageSize = decodeUint32(buf[28:32])
-	d.activeLayer = int32(decodeUint32(buf[32:36]))
-	d.layerCount = decodeUint16(buf[36:38])
+	// buf[28:38] is the total image size, active layer and layer count
 
-	// Validate some values
 	d.checkSize(int64(d.width), int64(d.height))
-	if d.planeCount != 1 {
-		d.error(FormatError(fmt.Sprintf("invalid plane count %d", d.planeCount)))
+	if planeCount != 1 {
+		d.error(FormatError(fmt.Sprintf("invalid plane count %d", planeCount)))
 	}
 	switch d.comp {
 	case compressionNone, compressionRLE, compressionLZ77:
@@ -316,10 +275,6 @@ func (d *decoder) decodeLayers(add func(*rasterLayer)) {
 		}
 		d.readBlock(func(bh *blockHeader) {
 			switch bh.id {
-			case extendedDataBlock:
-				d.decodeExtendedDataBlock()
-			case creatorBlock:
-				d.decodeCreatorBlock()
 			case colorBlock:
 				if d.paletted() {
 					d.decodeColorBlock()
@@ -376,7 +331,7 @@ func (d *decoder) decodeLayerBank(add func(*rasterLayer)) bool {
 				found = true
 				return
 			}
-			d.readLayerCounts(&layer)
+			d.skipLayerExtensions()
 			if l := d.decodeLayer(&layer); l != nil {
 				add(l)
 				found = true
@@ -556,11 +511,11 @@ func (d *decoder) readLayerInfo(bh *blockHeader) layer {
 	var infoLen int64
 	if d.versionMajor >= 4 {
 		infoLen = int64(d.readUint32())
-		layer.name = d.readString(int(d.readUint16()))
+		d.skip(int64(d.readUint16())) // name
 	} else {
 		// The bitmap and channel counts are the last 4 bytes of the info.
 		infoLen = int64(bh.initLen) - 4
-		layer.name = strings.TrimSpace(d.readString(256))
+		d.skip(256) // name
 	}
 	layer.layerType = layerType(d.readByte())
 	if d.versionMajor < 4 {
@@ -578,35 +533,31 @@ func (d *decoder) readLayerInfo(bh *blockHeader) layer {
 	layer.opacity = d.readByte()
 	layer.blendMode = blendMode(d.readByte())
 	layer.visible = d.readByte() != 0
-	layer.transparencyProtected = d.readByte() != 0
-	layer.linkGroupID = d.readByte()
+	d.skip(2) // transparency protected, link group
 	layer.maskRectangle = d.readRect()
 	layer.savedMaskRectangle = d.readRect()
-	layer.maskLinked = d.readByte() != 0
+	d.skip(1) // mask linked
 	layer.maskDisabled = d.readByte() != 0
 	layer.invertMaskOnBlend = d.readByte() != 0
-	layer.blendRangeCount = d.readUint16()
-	// TODO: 5 blend ranges, each a 4 byte source and a 4 byte destination range
+	// TODO: a uint16 count and 5 blend ranges, each a 4 byte source and a 4 byte
+	// destination range
 	d.skipTo(start + infoLen)
 	return layer
 }
 
-// readLayerCounts reads the part of a layer between its attributes and its
+// skipLayerExtensions skips the part of a layer between its attributes and its
 // first channel.
-func (d *decoder) readLayerCounts(layer *layer) {
+func (d *decoder) skipLayerExtensions() {
 	if d.versionMajor < 4 {
-		layer.bitmapCount = d.readUint16()
-		layer.channelCount = d.readUint16()
+		d.skip(4) // bitmap and channel counts
 		return
 	}
 	for d.atBlock() {
-		d.readBlock(func(*blockHeader) {}) // layer extension
+		d.readBlock(func(*blockHeader) {})
 	}
+	// A chunk with the bitmap and channel counts.
 	start := d.pos
-	chunkLen := int64(d.readUint32())
-	layer.bitmapCount = d.readUint16()
-	layer.channelCount = d.readUint16()
-	d.skipTo(start + chunkLen)
+	d.skipTo(start + int64(d.readUint32()))
 }
 
 type channelInfo struct {
@@ -833,66 +784,15 @@ func toNRGBA(img image.Image, mask []byte) image.Image {
 	return img
 }
 
-func (d *decoder) dump(n int) {
-	if cap(d.tmpBuf) < n {
-		d.tmpBuf = make([]byte, n)
-	}
-	d.read(d.tmpBuf[:n])
-	fmt.Println(hex.Dump(d.tmpBuf[:n]))
-}
-
-func (d *decoder) decodeExtendedDataBlock() {
-	for d.pos < d.end {
-		// TODO: xDataTrnsIndex
-		d.readChunk(func(*chunkHeader) {})
-	}
-}
-
-func (d *decoder) decodeCreatorBlock() {
-	for d.pos < d.end {
-		d.readChunk(func(ch *chunkHeader) {
-			switch ch.fieldKeyword {
-			case crtrFldTitle:
-				d.creator.title = d.readString(int(ch.dataLen))
-			case crtrFldCrtDate:
-				d.creator.creationDate = time.Unix(int64(d.readUint32()), 0)
-			case crtrFldModDate:
-				d.creator.modificationDate = time.Unix(int64(d.readUint32()), 0)
-			case crtrFldArtist:
-				d.creator.artist = d.readString(int(ch.dataLen))
-			case crtrFldCpyrght:
-				d.creator.copyright = d.readString(int(ch.dataLen))
-			case crtrFldDesc:
-				d.creator.description = d.readString(int(ch.dataLen))
-			case crtrFldAppID:
-				d.creator.appID = d.readUint32()
-			case crtrFldAppVer:
-				d.creator.appVersion = d.readUint32()
-			}
-		})
-	}
-}
-
 // readBlock reads a block header, calls fn with reads limited to the block's
 // data, and then skips whatever fn left unread.
 func (d *decoder) readBlock(fn func(bh *blockHeader)) {
 	var bh blockHeader
 	d.readBlockHeader(&bh)
-	d.readSection(int64(bh.dataLen), func() { fn(&bh) })
-}
-
-// readChunk is like readBlock but for chunks.
-func (d *decoder) readChunk(fn func(ch *chunkHeader)) {
-	var ch chunkHeader
-	d.readChunkHeader(&ch)
-	d.readSection(int64(ch.dataLen), func() { fn(&ch) })
-}
-
-func (d *decoder) readSection(n int64, fn func()) {
-	d.checkRemaining(n)
+	d.checkRemaining(int64(bh.dataLen))
 	parentEnd := d.end
-	d.end = d.pos + n
-	fn()
+	d.end = d.pos + int64(bh.dataLen)
+	fn(&bh)
 	d.skipTo(d.end)
 	d.end = parentEnd
 }
@@ -913,6 +813,10 @@ func (d *decoder) checkRemaining(n int64) {
 	if n > d.end-d.pos {
 		d.error(FormatError("data exceeds the enclosing block"))
 	}
+}
+
+func (d *decoder) skip(n int64) {
+	d.skipTo(d.pos + n)
 }
 
 // skipTo skips to an absolute offset in the current block.
@@ -945,26 +849,14 @@ func (d *decoder) readRect() image.Rectangle {
 	d.read(d.tmpBuf[:16])
 	return image.Rectangle{
 		Min: image.Point{
-			X: int(int32(decodeUint32(d.tmpBuf[:4]))),
-			Y: int(int32(decodeUint32(d.tmpBuf[4:8]))),
+			X: int(int32(binary.LittleEndian.Uint32(d.tmpBuf[:4]))),
+			Y: int(int32(binary.LittleEndian.Uint32(d.tmpBuf[4:8]))),
 		},
 		Max: image.Point{
-			X: int(int32(decodeUint32(d.tmpBuf[8:12]))),
-			Y: int(int32(decodeUint32(d.tmpBuf[12:16]))),
+			X: int(int32(binary.LittleEndian.Uint32(d.tmpBuf[8:12]))),
+			Y: int(int32(binary.LittleEndian.Uint32(d.tmpBuf[12:16]))),
 		},
 	}
-}
-
-func (d *decoder) readString(n int) string {
-	// sanity check
-	if n < 0 || n > 1024 {
-		d.error(FormatError("bad string length"))
-	}
-	if cap(d.tmpBuf) < n {
-		d.tmpBuf = make([]byte, n)
-	}
-	d.read(d.tmpBuf[:n])
-	return string(d.tmpBuf[:n])
 }
 
 func (d *decoder) readByte() byte {
@@ -974,54 +866,25 @@ func (d *decoder) readByte() byte {
 
 func (d *decoder) readUint16() uint16 {
 	d.read(d.tmpBuf[:2])
-	return decodeUint16(d.tmpBuf[:2])
+	return binary.LittleEndian.Uint16(d.tmpBuf[:2])
 }
 
 func (d *decoder) readUint32() uint32 {
 	d.read(d.tmpBuf[:4])
-	return decodeUint32(d.tmpBuf[:4])
+	return binary.LittleEndian.Uint32(d.tmpBuf[:4])
 }
 
-func (d *decoder) readChunkHeader(ch *chunkHeader) {
-	d.read(d.tmpBuf[:10])
-	d.decodeChunkHeader(d.tmpBuf[:10], ch)
-}
-
-func (d *decoder) decodeChunkHeader(buf []byte, ch *chunkHeader) {
-	if !bytes.Equal(buf[:4], chunkMagic) {
-		d.error(FormatError("bad chunk magic"))
-	}
-	ch.fieldKeyword = decodeUint16(buf[4:6])
-	ch.dataLen = decodeUint32(buf[6:10])
-}
-
-// readBlockHeader reads the next block from the file. it accepts a block
-// rather than returning one so that the buffer can be reused.
 func (d *decoder) readBlockHeader(bh *blockHeader) {
 	if d.versionMajor > 3 {
 		d.read(d.tmpBuf[:10])
-		bh.initLen = 0xDEADBEEF
-		bh.dataLen = decodeUint32(d.tmpBuf[6:10])
+		bh.dataLen = binary.LittleEndian.Uint32(d.tmpBuf[6:10])
 	} else {
 		d.read(d.tmpBuf[:14])
-		bh.initLen = decodeUint32(d.tmpBuf[6:10])
-		bh.dataLen = decodeUint32(d.tmpBuf[10:14])
+		bh.initLen = binary.LittleEndian.Uint32(d.tmpBuf[6:10])
+		bh.dataLen = binary.LittleEndian.Uint32(d.tmpBuf[10:14])
 	}
 	if !bytes.Equal(d.tmpBuf[:4], blockMagic) {
 		d.error(FormatError("bad block magic"))
 	}
-	bh.id = blockID(decodeUint16(d.tmpBuf[4:6]))
-}
-
-func decodeUint16(b []byte) uint16 {
-	return uint16(b[0]) | (uint16(b[1]) << 8)
-}
-
-func decodeUint32(b []byte) uint32 {
-	return uint32(b[0]) | (uint32(b[1]) << 8) | (uint32(b[2]) << 16) | (uint32(b[3]) << 24)
-}
-
-func decodeUint64(b []byte) uint64 {
-	return uint64(b[0]) | (uint64(b[1]) << 8) | (uint64(b[2]) << 16) | (uint64(b[3]) << 24) |
-		(uint64(b[4]) << 32) | (uint64(b[5]) << 40) | (uint64(b[6]) << 48) | (uint64(b[7]) << 56)
+	bh.id = blockID(binary.LittleEndian.Uint16(d.tmpBuf[4:6]))
 }

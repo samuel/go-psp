@@ -151,3 +151,20 @@ func TestDecodeConfigMalformed(t *testing.T) {
 		}
 	}
 }
+
+func TestDecodeIgnoresMetadata(t *testing.T) {
+	f := newTestFile(8, gray(0, 1, 2, 3))
+	data := f.header()
+	for _, id := range []blockID{creatorBlock, extendedDataBlock, brushBlock, 1000} {
+		data = append(data, f.block(id, 0, []byte("not a valid block"))...)
+	}
+	data = append(data, f.colorBlock()...)
+	data = append(data, f.layerBank()...)
+	img, err := Decode(bytes.NewReader(data))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, pix := pixels(t, img); !bytes.Equal(pix, []byte{0, 1, 2, 3}) {
+		t.Errorf("pixels = %v", pix)
+	}
+}

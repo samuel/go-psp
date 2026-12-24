@@ -1,7 +1,20 @@
 Paint Shop Pro (PSP) Image Format Decoder For Go
 ================================================
 
-    import _ "samuelks.com/psp" // registers the format with the image package
+Import the package to register the format with the standard `image` package:
+
+```go
+import (
+	"image"
+
+	_ "samuelks.com/psp"
+)
+
+img, format, err := image.Decode(r) // format is "psp"
+```
+
+Or call `psp.Decode` and `psp.DecodeConfig` directly. A small file can declare a very large canvas, so
+check the dimensions of untrusted files with `DecodeConfig` before decoding them.
 
 Supported files:
 
@@ -16,8 +29,10 @@ if they have 16 bits per component.
 
 Limitations:
 
-- 4-bit images, layer groups, and visible vector, adjustment or mask layers return an error.
+- 4-bit images, layer groups, unknown layer types, and visible vector, adjustment or mask layers
+  return an error.
 - User masks that do not cover their layer return an error.
 - Blend modes use the W3C formulas. Soft light differs from Paint Shop Pro by up to 13 of 255 levels
   in the one sample available. The hue, saturation, color and luminosity modes are approximations.
 - Dissolve is treated as normal, and blend ranges are ignored.
+- Images and layers are limited to 65536 pixels on a side and 2^28 pixels in total.
