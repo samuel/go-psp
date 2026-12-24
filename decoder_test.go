@@ -9,7 +9,7 @@ import (
 )
 
 func TestDecode(t *testing.T) {
-	files, err := filepath.Glob("../testdata/*.psp*")
+	files, err := filepath.Glob("testdata/*.psp*")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -19,7 +19,7 @@ func TestDecode(t *testing.T) {
 
 	saveOutput := os.Getenv("TEST_SAVE_OUTPUT") != ""
 	if saveOutput {
-		if err := os.MkdirAll("../testout", 0755); err != nil {
+		if err := os.MkdirAll("testout", 0755); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -39,7 +39,7 @@ func TestDecode(t *testing.T) {
 			if saveOutput {
 				base := filepath.Base(filename)
 				outName := strings.TrimSuffix(base, filepath.Ext(base)) + ".png"
-				outPath := filepath.Join("../testout", outName)
+				outPath := filepath.Join("testout", outName)
 				outFile, err := os.Create(outPath)
 				if err != nil {
 					t.Fatal(err)
@@ -54,7 +54,7 @@ func TestDecode(t *testing.T) {
 }
 
 func TestDecodeConfig(t *testing.T) {
-	files, err := filepath.Glob("../testdata/*.psp*")
+	files, err := filepath.Glob("testdata/*.psp*")
 	if err != nil {
 		t.Fatal(err)
 	}

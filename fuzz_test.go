@@ -9,7 +9,7 @@ import (
 
 func FuzzDecode(f *testing.F) {
 	// Seed the fuzzer with all test files that successfully decode
-	files, err := filepath.Glob("../testdata/*.psp*")
+	files, err := filepath.Glob("testdata/*.psp*")
 	if err == nil {
 		for _, filename := range files {
 			data, err := os.ReadFile(filename)
