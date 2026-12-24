@@ -3,8 +3,10 @@ package psp
 import (
 	"bytes"
 	"errors"
+	"image"
 	"os"
 	"path/filepath"
+	"reflect"
 	"testing"
 )
 
@@ -50,6 +52,12 @@ func FuzzDecode(f *testing.F) {
 		}
 		if img == nil {
 			t.Fatal("img == nil without an error")
+		}
+		if want := image.Rect(0, 0, cfg.Width, cfg.Height); img.Bounds() != want {
+			t.Fatalf("bounds = %v, config has %v", img.Bounds(), want)
+		}
+		if !reflect.DeepEqual(cfg.ColorModel, img.ColorModel()) {
+			t.Fatalf("color model of config does not match %T", img)
 		}
 		// Sample the pixels, since visiting all of them is slow for large images.
 		b := img.Bounds()

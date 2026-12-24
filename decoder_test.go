@@ -5,9 +5,11 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"image"
+	"image/color"
 	"image/png"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -84,6 +86,7 @@ func TestDecode(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			checkConfig(t, data, img)
 			if img.Bounds() != tt.bounds {
 				t.Errorf("bounds = %v, want %v", img.Bounds(), tt.bounds)
 			}
@@ -109,13 +112,42 @@ func TestDecode(t *testing.T) {
 	}
 }
 
-func TestDecodeConfig(t *testing.T) {
-	for _, tt := range decodeTests {
-		t.Run(tt.filename, func(t *testing.T) {
-			data := readTestFile(t, tt.filename)
-			if _, err := DecodeConfig(bytes.NewReader(data)); err != nil {
-				t.Fatal(err)
-			}
-		})
+// checkConfig verifies that DecodeConfig agrees with the decoded image.
+func checkConfig(t *testing.T, data []byte, img image.Image) {
+	t.Helper()
+	cfg, err := DecodeConfig(bytes.NewReader(data))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := image.Rect(0, 0, cfg.Width, cfg.Height); img.Bounds() != want {
+		t.Errorf("bounds = %v, config has %v", img.Bounds(), want)
+	}
+	if !reflect.DeepEqual(cfg.ColorModel, img.ColorModel()) {
+		t.Errorf("color model of config does not match %T", img)
+	}
+}
+
+func TestDecodeConfigSkipsChannels(t *testing.T) {
+	f := newTestFile(8, gray(1, 2, 3)) // not valid LZ77 data
+	f.comp = compressionLZ77
+	cfg, err := DecodeConfig(bytes.NewReader(f.bytes()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p, ok := cfg.ColorModel.(color.Palette); !ok || len(p) != f.palette {
+		t.Errorf("color model = %v, want a palette of %d colors", cfg.ColorModel, f.palette)
+	}
+}
+
+func TestDecodeConfigMalformed(t *testing.T) {
+	noPalette := newTestFile(8, gray(0, 1, 2, 3))
+	noPalette.palette = 0
+	noImage := newTestFile(8)
+	vector := newTestFile(8)
+	vector.typ = layerVector
+	for name, f := range map[string]testFile{"no palette": noPalette, "no image": noImage, "vector layer": vector} {
+		if _, err := DecodeConfig(bytes.NewReader(f.bytes())); err == nil {
+			t.Errorf("%s: expected an error", name)
+		}
 	}
 }

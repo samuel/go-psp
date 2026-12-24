@@ -7,10 +7,18 @@ import (
 
 // rasterLayer is a visible layer with decoded pixels.
 type rasterLayer struct {
-	img     image.Image // positioned on the canvas
-	opacity byte
-	blend   blendMode
-	mask    *userMask // nil if there is none
+	img         image.Image     // nil if only the configuration is needed
+	rect        image.Rectangle // position on the canvas
+	transparent bool            // the image has an alpha channel
+	opacity     byte
+	blend       blendMode
+	mask        *userMask // nil if there is none
+}
+
+// isWholeImage reports whether the image of the layer is the result if there
+// are no other layers.
+func (l *rasterLayer) isWholeImage(canvas image.Rectangle) bool {
+	return l.rect == canvas && l.opacity == math.MaxUint8 && l.blend == blendNormal && l.mask == nil
 }
 
 // userMask is a mask with 1 byte per pixel, or 2 in little-endian order.
@@ -66,8 +74,7 @@ func (c *compositor) drawFirst() {
 // image returns the result. It is the image of the layer itself if there is
 // only one and it needs no compositing.
 func (c *compositor) image() image.Image {
-	if l := c.first; l != nil && l.img.Bounds() == c.bounds && l.opacity == math.MaxUint8 &&
-		l.blend == blendNormal && l.mask == nil {
+	if l := c.first; l != nil && l.isWholeImage(c.bounds) {
 		return l.img
 	}
 	c.drawFirst()
@@ -86,7 +93,7 @@ func (c *compositor) pixelSize() int {
 }
 
 func (c *compositor) draw(l *rasterLayer) {
-	r := l.img.Bounds().Intersect(c.bounds)
+	r := l.rect.Intersect(c.bounds)
 	if r.Empty() {
 		return
 	}

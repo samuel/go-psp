@@ -122,6 +122,7 @@ func TestDecodeLayers(t *testing.T) {
 		want   []byte // gray level and alpha of each pixel, nil if unsupported
 	}{
 		{"opaque over opaque", []testLayer{newTestLayer(0, 0, 2, 1, gray(1, 2)), newTestLayer(1, 0, 1, 1, gray(3))}, []byte{1, 255, 3, 255}},
+		{"whole image over whole image", []testLayer{newTestLayer(0, 0, 2, 1, gray(1, 2)), newTestLayer(0, 0, 2, 1, gray(3, 0))}, []byte{3, 255, 0, 255}},
 		{"position", []testLayer{pixel(1, 0, 3, 255)}, []byte{0, 0, 3, 255}},
 		{"saved offset", []testLayer{with(pixel(-4, 0, 3, 255), func(l *testLayer) {
 			l.rect = [4]int32{-4, 0, 2, 1}
@@ -155,7 +156,8 @@ func TestDecodeLayers(t *testing.T) {
 			f := newTestFile(8)
 			f.height = 1
 			f.testLayer, f.more = tt.layers[0], tt.layers[1:]
-			img, err := Decode(bytes.NewReader(f.bytes()))
+			data := f.bytes()
+			img, err := Decode(bytes.NewReader(data))
 			if tt.want == nil {
 				if !errors.As(err, new(UnsupportedError)) {
 					t.Fatalf("error = %v, want an UnsupportedError", err)
@@ -165,6 +167,7 @@ func TestDecodeLayers(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			checkConfig(t, data, img)
 			if want := image.Rect(0, 0, 2, 1); img.Bounds() != want {
 				t.Errorf("bounds = %v, want %v", img.Bounds(), want)
 			}
@@ -186,10 +189,12 @@ func TestDecodeLayers(t *testing.T) {
 func TestDecodeDisabledMask(t *testing.T) {
 	f := newTestFile(8, gray(0, 1, 2, 3), testChannel{bitmap: dibUserMask, data: []byte{1}})
 	f.maskDisabled = 1
-	img, err := Decode(bytes.NewReader(f.bytes()))
+	data := f.bytes()
+	img, err := Decode(bytes.NewReader(data))
 	if err != nil {
 		t.Fatal(err)
 	}
+	checkConfig(t, data, img)
 	if typ, pix := pixels(t, img); typ != "Paletted" || !bytes.Equal(pix, []byte{0, 1, 2, 3}) {
 		t.Errorf("got %s %v", typ, pix)
 	}
@@ -211,10 +216,12 @@ func TestDecodeBlendedLayers(t *testing.T) {
 		top.blend = blendMultiply
 		top.opacity = 128
 		f.more = []testLayer{top}
-		img, err := Decode(bytes.NewReader(f.bytes()))
+		data := f.bytes()
+		img, err := Decode(bytes.NewReader(data))
 		if err != nil {
 			t.Fatal(err)
 		}
+		checkConfig(t, data, img)
 		// 128/255 is slightly more than 50%.
 		if _, pix := pixels(t, img); !bytes.Equal(pix, []byte{106, 106, 106, 230}) {
 			t.Errorf("got %v", pix)
@@ -228,10 +235,12 @@ func TestDecodeBlendedLayers(t *testing.T) {
 		top := newTestLayer(0, 0, 1, 1, gray(0x66, 0x66), mask(0x00, 0x80))
 		top.blend = blendMultiply
 		f.more = []testLayer{top}
-		img, err := Decode(bytes.NewReader(f.bytes()))
+		data := f.bytes()
+		img, err := Decode(bytes.NewReader(data))
 		if err != nil {
 			t.Fatal(err)
 		}
+		checkConfig(t, data, img)
 		got, ok := img.(*image.NRGBA64)
 		if !ok {
 			t.Fatalf("type = %T", img)

@@ -232,10 +232,12 @@ func TestDecodeSynthetic(t *testing.T) {
 			if tt.setup != nil {
 				tt.setup(&tt.file)
 			}
-			img, err := Decode(bytes.NewReader(tt.file.bytes()))
+			data := tt.file.bytes()
+			img, err := Decode(bytes.NewReader(data))
 			if err != nil {
 				t.Fatal(err)
 			}
+			checkConfig(t, data, img)
 			if _, pix := pixels(t, img); !bytes.Equal(pix, tt.want) {
 				t.Errorf("pixels = %v, want %v", pix, tt.want)
 			}
@@ -289,10 +291,12 @@ func TestDecodeLargeChannels(t *testing.T) {
 					data:    tt.encode(plane),
 				})
 			}
-			img, err := Decode(bytes.NewReader(f.bytes()))
+			data := f.bytes()
+			img, err := Decode(bytes.NewReader(data))
 			if err != nil {
 				t.Fatal(err)
 			}
+			checkConfig(t, data, img)
 			if want := image.Rect(0, 0, width, height); img.Bounds() != want {
 				t.Errorf("bounds = %v, want %v", img.Bounds(), want)
 			}
@@ -358,10 +362,12 @@ func TestDecodeFormats(t *testing.T) {
 			if tt.setup != nil {
 				tt.setup(&f)
 			}
-			img, err := Decode(bytes.NewReader(f.bytes()))
+			data := f.bytes()
+			img, err := Decode(bytes.NewReader(data))
 			if err != nil {
 				t.Fatal(err)
 			}
+			checkConfig(t, data, img)
 			typ, pix := pixels(t, img)
 			if typ != tt.typ || !bytes.Equal(pix, tt.want) {
 				t.Errorf("got %s %v, want %s %v", typ, pix, tt.typ, tt.want)
@@ -388,10 +394,12 @@ func TestDecodeBilevelStride(t *testing.T) {
 		f.width, f.height = int32(width), height
 		f.rect = [4]int32{0, 0, int32(width), height}
 		f.saved = f.rect
-		img, err := Decode(bytes.NewReader(f.bytes()))
+		file := f.bytes()
+		img, err := Decode(bytes.NewReader(file))
 		if err != nil {
 			t.Fatalf("width %d: %v", width, err)
 		}
+		checkConfig(t, file, img)
 		if typ, pix := pixels(t, img); typ != "Paletted" || !bytes.Equal(pix, want) {
 			t.Errorf("width %d: got %s %v, want %v", width, typ, pix, want)
 		}

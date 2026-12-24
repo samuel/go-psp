@@ -43,7 +43,7 @@ type decoder struct {
 	res            float64
 	resMetric      metric
 	comp           compression
-	colorModel     color.Model
+	configOnly     bool // skip channel data
 	bitDepth       uint16
 	planeCount     uint16
 	colorCount     uint32
@@ -142,16 +142,20 @@ func init() {
 func Decode(r io.Reader) (img image.Image, err error) {
 	defer catchErrors(&err)
 	d := newDecoder(r)
-	return d.decode(), nil
+	c := compositor{bounds: d.bounds(), wide: d.wide()}
+	d.decodeLayers(c.add)
+	return c.image(), nil
 }
 
 // DecodeConfig returns the color model and dimensions of a PSP image
-// without decoding the entire image.
+// without decoding the entire image. The color model of 1-bit, 8-bit and 16-bit
+// images depends on their layers, so for those most of r is read.
 func DecodeConfig(r io.Reader) (config image.Config, err error) {
 	defer catchErrors(&err)
 	d := newDecoder(r)
+	d.configOnly = true
 	return image.Config{
-		ColorModel: d.colorModel,
+		ColorModel: d.colorModel(),
 		Width:      d.width,
 		Height:     d.height,
 	}, nil
@@ -243,29 +247,51 @@ func (d *decoder) readImageBlock(bh *blockHeader) {
 	default:
 		d.error(UnsupportedError(fmt.Sprintf("unsupported compression (%04x)", d.comp)))
 	}
-	if d.grayscale {
-		switch d.bitDepth {
-		case 8:
-			d.colorModel = color.GrayModel
-		case 16:
-			d.colorModel = color.Gray16Model
-		default:
+	switch d.bitDepth {
+	case 8, 16:
+	case 1, 24, 48:
+		if d.grayscale {
 			d.error(UnsupportedError(fmt.Sprintf("unsupported bit depth %d for grayscale image", d.bitDepth)))
 		}
-	} else {
-		switch d.bitDepth {
-		case 1, 8:
-			d.colorModel = color.RGBAModel
-		case 16:
-			d.colorModel = color.Gray16Model
-		case 24:
-			d.colorModel = color.NRGBAModel
-		case 48:
-			d.colorModel = color.NRGBA64Model
-		default:
-			d.error(UnsupportedError(fmt.Sprintf("unsupported bit depth %d", d.bitDepth)))
-		}
+	default:
+		d.error(UnsupportedError(fmt.Sprintf("unsupported bit depth %d", d.bitDepth)))
 	}
+}
+
+func (d *decoder) bounds() image.Rectangle {
+	return image.Rect(0, 0, d.width, d.height)
+}
+
+// wide reports whether pixels have 16 bits per component.
+func (d *decoder) wide() bool {
+	return d.bitDepth == 16 || d.bitDepth == 48
+}
+
+// colorModel returns the color model of the image that Decode returns.
+func (d *decoder) colorModel() color.Model {
+	composited := color.NRGBAModel
+	if d.wide() {
+		composited = color.NRGBA64Model
+	}
+	if d.bitDepth >= 24 {
+		return composited
+	}
+
+	var layers int
+	var last *rasterLayer
+	d.decodeLayers(func(l *rasterLayer) {
+		layers++
+		last = l
+	})
+	switch {
+	case layers != 1 || last.transparent || !last.isWholeImage(d.bounds()):
+		return composited
+	case d.paletted():
+		return d.palette
+	case d.wide():
+		return color.Gray16Model
+	}
+	return color.GrayModel
 }
 
 // checkSize rejects dimensions that are empty or exceed the size limits.
@@ -278,9 +304,11 @@ func (d *decoder) checkSize(width, height int64) {
 	}
 }
 
-func (d *decoder) decode() image.Image {
-	var img image.Image
-	for img == nil {
+// decodeLayers calls add for each visible raster layer that has pixels, from
+// bottom to top.
+func (d *decoder) decodeLayers(add func(*rasterLayer)) {
+	var found bool
+	for !found {
 		if _, err := d.r.Peek(1); errors.Is(err, io.EOF) {
 			d.error(FormatError("no image data"))
 		} else if err != nil {
@@ -297,11 +325,10 @@ func (d *decoder) decode() image.Image {
 					d.decodeColorBlock()
 				}
 			case layerStartBlock:
-				img = d.decodeLayers()
+				found = d.decodeLayerBank(add)
 			}
 		})
 	}
-	return img
 }
 
 // paletted reports whether pixels are indexes into a palette.
@@ -333,13 +360,8 @@ func (d *decoder) decodeColorBlock() {
 	}
 }
 
-// decodeLayers returns the combined image of the visible layers, or nil if no
-// layer has pixels.
-func (d *decoder) decodeLayers() image.Image {
-	c := compositor{
-		bounds: image.Rect(0, 0, d.width, d.height),
-		wide:   d.bitDepth == 16 || d.bitDepth == 48,
-	}
+// decodeLayerBank reports whether any layer has pixels, including hidden ones.
+func (d *decoder) decodeLayerBank(add func(*rasterLayer)) bool {
 	var found bool
 	for d.pos < d.end {
 		d.readBlock(func(bh *blockHeader) {
@@ -356,15 +378,12 @@ func (d *decoder) decodeLayers() image.Image {
 			}
 			d.readLayerCounts(&layer)
 			if l := d.decodeLayer(&layer); l != nil {
-				c.add(l)
+				add(l)
 				found = true
 			}
 		})
 	}
-	if !found {
-		return nil
-	}
-	return c.image()
+	return found
 }
 
 // checkLayerType reports whether a layer has pixels to draw. Layers that would
@@ -439,11 +458,16 @@ func (d *decoder) decodeLayer(layer *layer) *rasterLayer {
 		}
 	}
 
-	img := d.newImage(d.canvasRect(layer.rect, layer.savedRect), &channels)
-	if transMask != nil {
-		img = toNRGBA(img, transMask)
+	if d.paletted() && d.palette == nil {
+		d.error(FormatError("missing palette"))
 	}
-	l := &rasterLayer{img: img, opacity: layer.opacity, blend: layer.blendMode}
+
+	l := &rasterLayer{
+		rect:        d.canvasRect(layer.rect, layer.savedRect),
+		transparent: transMask != nil,
+		opacity:     layer.opacity,
+		blend:       layer.blendMode,
+	}
 	if userMaskData != nil {
 		l.mask = &userMask{
 			data:   userMaskData,
@@ -451,8 +475,14 @@ func (d *decoder) decodeLayer(layer *layer) *rasterLayer {
 			invert: layer.invertMaskOnBlend,
 		}
 		// The value of a mask outside its rectangle is not documented.
-		if visible := img.Bounds().Intersect(image.Rect(0, 0, d.width, d.height)); !visible.In(l.mask.rect) {
+		if visible := l.rect.Intersect(d.bounds()); !visible.In(l.mask.rect) {
 			d.error(UnsupportedError("user mask smaller than its layer"))
+		}
+	}
+	if !d.configOnly {
+		l.img = d.newImage(l.rect, &channels)
+		if transMask != nil {
+			l.img = toNRGBA(l.img, transMask)
 		}
 	}
 	return l
@@ -602,10 +632,14 @@ func (d *decoder) readChannelInfo(bh *blockHeader) channelInfo {
 
 // readChannelData reads and decompresses the data of a channel, which must
 // decompress to exactly one of the given sizes, in increasing order. The buffer
-// grows with the data so that a small file can not cause a large allocation.
+// grows with the data so that a small file can not cause a large allocation. The
+// result is empty but not nil if only the configuration is needed.
 func (d *decoder) readChannelData(compressedLen int64, sizes ...int64) []byte {
 	if compressedLen > d.end-d.pos {
 		d.error(FormatError("channel data exceeds block"))
+	}
+	if d.configOnly {
+		return []byte{}
 	}
 	maxSize := sizes[len(sizes)-1]
 	var data []byte
@@ -684,9 +718,6 @@ func (d *decoder) newImage(r image.Rectangle, channels *[4][]byte) image.Image {
 	case 1, 8:
 		if d.grayscale {
 			return &image.Gray{Pix: composite, Stride: r.Dx(), Rect: r}
-		}
-		if d.palette == nil {
-			d.error(FormatError("missing palette"))
 		}
 		pix := composite
 		if d.bitDepth == 1 {
