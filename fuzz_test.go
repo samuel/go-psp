@@ -25,10 +25,16 @@ func FuzzDecode(f *testing.F) {
 	}
 
 	f.Fuzz(func(t *testing.T, data []byte) {
-		if _, err := DecodeConfig(bytes.NewReader(data)); err != nil {
+		cfg, err := DecodeConfig(bytes.NewReader(data))
+		if err != nil {
 			if errors.As(err, new(internalError)) {
 				t.Fatal(err)
 			}
+			return
+		}
+		// The canvas is allocated even if the file has little data, so avoid
+		// running out of memory with parallel workers.
+		if cfg.Width*cfg.Height > 1<<22 {
 			return
 		}
 

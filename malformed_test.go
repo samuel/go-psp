@@ -16,7 +16,7 @@ import (
 
 var le = binary.LittleEndian
 
-// testFile describes a PSP file with a single layer.
+// testFile describes a PSP file. The embedded layer is the bottom one.
 type testFile struct {
 	version       uint16
 	width, height int32
@@ -25,8 +25,20 @@ type testFile struct {
 	planes        uint16
 	grayscale     bool
 	palette       int // number of colors, no color block if 0
-	rect, saved   [4]int32
-	channels      []testChannel
+	testLayer
+	more []testLayer
+}
+
+type testLayer struct {
+	typ             layerType
+	hidden          bool
+	opacity         byte
+	blend           blendMode
+	rect, saved     [4]int32
+	mask, savedMask [4]int32
+	maskDisabled    byte
+	invertMask      byte
+	channels        []testChannel
 }
 
 type testChannel struct {
@@ -41,8 +53,7 @@ type testChannel struct {
 func newTestFile(depth uint16, channels ...testChannel) testFile {
 	f := testFile{
 		version: 9, width: 2, height: 2, depth: depth, planes: 1,
-		rect: [4]int32{0, 0, 2, 2}, saved: [4]int32{0, 0, 2, 2},
-		channels: channels,
+		testLayer: newTestLayer(0, 0, 2, 2, channels...),
 	}
 	switch depth {
 	case 1:
@@ -51,6 +62,14 @@ func newTestFile(depth uint16, channels ...testChannel) testFile {
 		f.palette = 4
 	}
 	return f
+}
+
+func newTestLayer(x, y, width, height int32, channels ...testChannel) testLayer {
+	return testLayer{
+		typ: layerRaster, opacity: 255,
+		rect: [4]int32{x, y, x + width, y + height}, saved: [4]int32{0, 0, width, height},
+		channels: channels,
+	}
 }
 
 func (f *testFile) block(id blockID, initLen int, body []byte) []byte {
@@ -99,14 +118,33 @@ func (f *testFile) colorBlock() []byte {
 }
 
 func (f *testFile) layerBank() []byte {
-	attrs := []byte{0}
-	for _, r := range [][4]int32{f.rect, f.saved} {
-		for _, v := range r {
-			attrs = le.AppendUint32(attrs, uint32(v))
-		}
+	body := f.layerBlock(&f.testLayer)
+	for i := range f.more {
+		body = append(body, f.layerBlock(&f.more[i])...)
 	}
-	attrs = append(attrs, 255, 0, 1, 0, 0) // opacity, blend mode, visible, protected, link group
-	attrs = append(attrs, make([]byte, 32+3+2+40)...)
+	return f.block(layerStartBlock, 0, body)
+}
+
+func (f *testFile) layerBlock(tl *testLayer) []byte {
+	typ := tl.typ
+	if f.version < 4 {
+		typ-- // from raster to normal
+	}
+	appendRect := func(b []byte, r [4]int32) []byte {
+		for _, v := range r {
+			b = le.AppendUint32(b, uint32(v))
+		}
+		return b
+	}
+	attrs := appendRect(appendRect([]byte{byte(typ)}, tl.rect), tl.saved)
+	visible := byte(1)
+	if tl.hidden {
+		visible = 0
+	}
+	attrs = append(attrs, tl.opacity, byte(tl.blend), visible, 0, 0) // protected, link group
+	attrs = appendRect(appendRect(attrs, tl.mask), tl.savedMask)
+	attrs = append(attrs, 0, tl.maskDisabled, tl.invertMask)
+	attrs = append(attrs, make([]byte, 2+40)...)
 
 	var l []byte
 	if f.version >= 4 {
@@ -118,9 +156,9 @@ func (f *testFile) layerBank() []byte {
 		l = append(make([]byte, 256), attrs...)
 	}
 	l = le.AppendUint16(l, 1)
-	l = le.AppendUint16(l, uint16(len(f.channels)))
+	l = le.AppendUint16(l, uint16(len(tl.channels)))
 	initLen := len(l)
-	for _, ch := range f.channels {
+	for _, ch := range tl.channels {
 		var c []byte
 		if f.version >= 4 {
 			c = le.AppendUint32(c, 16)
@@ -133,7 +171,7 @@ func (f *testFile) layerBank() []byte {
 		c = append(c, make([]byte, ch.slack)...)
 		l = append(l, f.block(channelBlock, 12, c)...)
 	}
-	return f.block(layerStartBlock, 0, f.block(layerBlock, initLen, l))
+	return f.block(layerBlock, initLen, l)
 }
 
 func (f *testFile) bytes() []byte {
@@ -162,7 +200,7 @@ func gray(data ...byte) testChannel {
 }
 
 func TestDecodeSynthetic(t *testing.T) {
-	mask := testChannel{bitmap: dibUserMask, data: []byte{9, 9, 9, 9, 9}}
+	other := testChannel{bitmap: dibSelection, data: []byte{9, 9, 9, 9, 9}}
 	rgb := func(slack int) []testChannel {
 		return []testChannel{
 			{channel: channelRed, data: deflate(t, []byte{1, 2, 3, 4}), slack: slack},
@@ -179,18 +217,15 @@ func TestDecodeSynthetic(t *testing.T) {
 		want  []byte
 	}{
 		{"uncompressed", newTestFile(8, gray(0, 1, 2, 3)), nil, []byte{0, 1, 2, 3}},
-		{"mask before image", newTestFile(8, mask, gray(0, 1, 2, 3)), nil, []byte{0, 1, 2, 3}},
-		{"mask after image", newTestFile(8, gray(0, 1, 2, 3), mask), nil, []byte{0, 1, 2, 3}},
-		{"v3 mask", newTestFile(8, mask, gray(0, 1, 2, 3)), func(f *testFile) { f.version = 3 }, []byte{0, 1, 2, 3}},
+		{"other bitmap before image", newTestFile(8, other, gray(0, 1, 2, 3)), nil, []byte{0, 1, 2, 3}},
+		{"other bitmap after image", newTestFile(8, gray(0, 1, 2, 3), other), nil, []byte{0, 1, 2, 3}},
+		{"v3 other bitmap", newTestFile(8, other, gray(0, 1, 2, 3)), func(f *testFile) { f.version = 3 }, []byte{0, 1, 2, 3}},
 		{"rle", newTestFile(8, gray(131, 2, 1, 3)), func(f *testFile) { f.comp = compressionRLE }, []byte{2, 2, 2, 3}},
 		{"slack after channel", newTestFile(24, rgb(5000)...), func(f *testFile) { f.comp = compressionLZ77 }, rgbPix},
 		{"color block in 24-bit file", newTestFile(24, rgb(0)...), func(f *testFile) {
 			f.comp = compressionLZ77
 			f.palette = 2
 		}, rgbPix},
-		{"layer outside canvas", newTestFile(8, gray(0, 1, 2, 3)), func(f *testFile) {
-			f.rect = [4]int32{-50, -50, 100, 100}
-		}, []byte{0, 1, 2, 3}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -376,6 +411,7 @@ func TestDecodeUnsupportedDepth(t *testing.T) {
 func TestDecodeMalformed(t *testing.T) {
 	valid := gray(0, 1, 2, 3)
 	transMask := testChannel{bitmap: dibTransMask, data: valid.data}
+	userMask := testChannel{bitmap: dibUserMask, data: valid.data}
 	badChecksum := deflate(t, []byte{0, 1, 2, 3})
 	badChecksum[len(badChecksum)-1] ^= 0xff
 	rle := func(f *testFile) { f.comp = compressionRLE }
@@ -399,18 +435,27 @@ func TestDecodeMalformed(t *testing.T) {
 			f.rect = [4]int32{0, 0, 5242880, 5242880}
 			f.saved = f.rect
 		}, "too large"},
-		{"reversed saved rect", newTestFile(8, valid), func(f *testFile) { f.saved = [4]int32{2, 2, 0, 0} }, "invalid saved layer rectangle"},
+		{"reversed saved rect", newTestFile(8, valid), func(f *testFile) { f.saved = [4]int32{2, 2, 0, 0} }, "invalid saved rectangle"},
 		{"overflowing rect", newTestFile(8, valid), func(f *testFile) { f.rect = [4]int32{-1 << 31, 0, 1<<31 - 1, 2} }, "too large"},
-		{"saved rect outside layer", newTestFile(8, valid), func(f *testFile) { f.saved = [4]int32{1, 0, 3, 2} }, "invalid saved layer rectangle"},
+		{"saved rect outside layer", newTestFile(8, valid), func(f *testFile) { f.saved = [4]int32{1, 0, 3, 2} }, "invalid saved rectangle"},
 		{"empty saved rect", newTestFile(8, valid), func(f *testFile) { f.saved = [4]int32{} }, "no image data"},
 		{"no channels", newTestFile(8), nil, "no image data"},
-		{"only a mask", newTestFile(8, testChannel{bitmap: dibUserMask, data: valid.data}), nil, "no image data"},
+		{"only a mask", newTestFile(8, testChannel{bitmap: dibTransMask, data: valid.data}), nil, "no image data"},
 		{"composite channel in 24-bit", newTestFile(24, valid), nil, "unexpected channel type"},
 		{"composite channel in 48-bit", newTestFile(48, valid), nil, "unexpected channel type"},
 		{"red channel in 8-bit", newTestFile(8, testChannel{channel: channelRed, data: valid.data}), nil, "unexpected channel type"},
 		{"unknown channel", newTestFile(24, testChannel{channel: 9, data: valid.data}), nil, "unexpected channel type"},
 		{"duplicate channel", newTestFile(8, valid, valid), nil, "duplicate channel"},
 		{"missing channel", newTestFile(24, testChannel{channel: channelRed, data: valid.data}), nil, "missing channel"},
+		{"mask with reversed rect", newTestFile(8, valid, userMask), func(f *testFile) {
+			f.mask = f.rect
+			f.savedMask = [4]int32{2, 2, 0, 0}
+		}, "invalid saved rectangle"},
+		{"duplicate user mask", newTestFile(8, valid, userMask, userMask), func(f *testFile) {
+			f.mask = f.rect
+			f.savedMask = f.saved
+		}, "duplicate user mask"},
+		{"layer position", newTestFile(8, valid), func(f *testFile) { f.rect = [4]int32{-1 << 31, 0, -1<<31 + 2, 2} }, "layer position out of range"},
 		{"duplicate mask", newTestFile(8, valid, transMask, transMask), nil, "duplicate transparency mask"},
 		{"mask length", newTestFile(8, valid, testChannel{bitmap: dibTransMask, data: []byte{1}}), nil, "wrong amount of channel data"},
 		{"bilevel without row padding", newTestFile(1, gray(0, 0)), nil, "wrong amount of channel data"},

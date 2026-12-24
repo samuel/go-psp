@@ -18,10 +18,9 @@ var decodeTests = []struct {
 	filename string
 	bounds   image.Rectangle
 	typ      string
-	sum      string // SHA-256 of the pixel data, empty if the output is incomplete
+	sum      string // SHA-256 of the pixel data
 }{
-	// TODO: only the first layer is returned
-	{"left-corners.pspimage", image.Rect(0, 0, 6, 50), "NRGBA", ""},
+	{"left-corners.pspimage", image.Rect(0, 0, 6, 300), "NRGBA", "ed262c0483e4405cd3a52d777b1aca2a474ede9888951c2d916b94929788dfc0"},
 	{"v10a-paletted-lz77.pspimage", image.Rect(0, 0, 80, 80), "Paletted", palettedSum},
 	{"v10b-paletted-lz77.pspimage", image.Rect(0, 0, 80, 80), "Paletted", palettedSum},
 	{"v12-paletted-lz77.pspimage", image.Rect(0, 0, 80, 80), "Paletted", palettedSum},
@@ -32,7 +31,7 @@ var decodeTests = []struct {
 	{"v13-paletted-rle.pspimage", image.Rect(0, 0, 80, 80), "Paletted", palettedSum},
 	{"v13-rgb-lz77.pspimage", image.Rect(0, 0, 80, 80), "NRGBA", "6a87edcd66a1d99253d380be8ee7c4ace1558deee537defca7a9b8bca77ef629"},
 	{"v13-rgb16-lz77.pspimage", image.Rect(0, 0, 80, 80), "NRGBA64", "bf58fda12ada76e71205ea39767c2ba814ecbb35ecdd4d6469f21454eeb27d69"},
-	{"v13-rgba-lz77.pspimage", image.Rect(9, 7, 70, 72), "NRGBA", "9e1aa21bf91aba2ebe43c897737ce1976b80de92b911519b5eb70c29effe4446"},
+	{"v13-rgba-lz77.pspimage", image.Rect(0, 0, 80, 80), "NRGBA", "eb099e08a0e94d361e5cd47ff8311b7c648d36749eea2cc9911e2e3a33b9feb9"},
 	{"v3-paletted-lz77.pspimage", image.Rect(0, 0, 80, 80), "Paletted", palettedSum},
 	{"v4-paletted-lz77.pspimage", image.Rect(0, 0, 80, 80), "Paletted", palettedSum},
 	{"v5-paletted-lz77.pspimage", image.Rect(0, 0, 80, 80), "Paletted", palettedSum},
@@ -92,7 +91,7 @@ func TestDecode(t *testing.T) {
 			if typ != tt.typ {
 				t.Errorf("type = %s, want %s", typ, tt.typ)
 			}
-			if sum := sha256.Sum256(pix); tt.sum != "" && hex.EncodeToString(sum[:]) != tt.sum {
+			if sum := sha256.Sum256(pix); hex.EncodeToString(sum[:]) != tt.sum {
 				t.Errorf("checksum = %x, want %s", sum, tt.sum)
 			}
 

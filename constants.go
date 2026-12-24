@@ -196,22 +196,101 @@ const (
 	creatorAppPaintShopPro        // Creator is Paint Shop Pro
 )
 
-// Layer types (PSPLayerType)
+// Layer types (PSPLayerTypePSP6), used since major version 4
 type layerType byte
 
 const (
-	layerNormal            layerType = iota // Normal layer
-	layerFloatingSelection                  // Floating selection layer
+	layerUndefined               layerType = iota // Undefined layer type
+	layerRaster                                   // Standard raster layer
+	layerFloatingRasterSelection                  // Floating selection (raster layer)
+	layerVector                                   // Vector layer
+	layerAdjustment                               // Adjustment layer
+	layerMask                                     // Mask layer (since PSP8)
+)
+
+// Layer types (PSPLayerTypePSP5), used in major version 3
+const (
+	layerNormalV3            layerType = iota // Normal layer
+	layerFloatingSelectionV3                  // Floating selection layer
 )
 
 func (lt layerType) String() string {
 	switch lt {
-	case layerNormal:
-		return "layerNormal"
-	case layerFloatingSelection:
-		return "layerFloatingSelection"
+	case layerUndefined:
+		return "layerUndefined"
+	case layerRaster:
+		return "layerRaster"
+	case layerFloatingRasterSelection:
+		return "layerFloatingRasterSelection"
+	case layerVector:
+		return "layerVector"
+	case layerAdjustment:
+		return "layerAdjustment"
+	case layerMask:
+		return "layerMask"
 	}
-	return fmt.Sprintf("layerType(%d)", lt)
+	return fmt.Sprintf("layerType(%d)", byte(lt))
+}
+
+// Blend modes (PSPBlendModes)
+type blendMode byte
+
+const (
+	blendNormal blendMode = iota
+	blendDarken
+	blendLighten
+	blendHue
+	blendSaturation
+	blendColor
+	blendLuminosity
+	blendMultiply
+	blendScreen
+	blendDissolve
+	blendOverlay
+	blendHardLight
+	blendSoftLight
+	blendDifference
+	blendDodge
+	blendBurn
+	blendExclusion
+	blendTrueHue        // since PSP8
+	blendTrueSaturation // since PSP8
+	blendTrueColor      // since PSP8
+	blendTrueLightness  // since PSP8
+
+	blendAdjust blendMode = 255 // adjustment layers
+)
+
+var blendModes = map[blendMode]string{
+	blendNormal:         "blendNormal",
+	blendDarken:         "blendDarken",
+	blendLighten:        "blendLighten",
+	blendHue:            "blendHue",
+	blendSaturation:     "blendSaturation",
+	blendColor:          "blendColor",
+	blendLuminosity:     "blendLuminosity",
+	blendMultiply:       "blendMultiply",
+	blendScreen:         "blendScreen",
+	blendDissolve:       "blendDissolve",
+	blendOverlay:        "blendOverlay",
+	blendHardLight:      "blendHardLight",
+	blendSoftLight:      "blendSoftLight",
+	blendDifference:     "blendDifference",
+	blendDodge:          "blendDodge",
+	blendBurn:           "blendBurn",
+	blendExclusion:      "blendExclusion",
+	blendTrueHue:        "blendTrueHue",
+	blendTrueSaturation: "blendTrueSaturation",
+	blendTrueColor:      "blendTrueColor",
+	blendTrueLightness:  "blendTrueLightness",
+	blendAdjust:         "blendAdjust",
+}
+
+func (bm blendMode) String() string {
+	if s := blendModes[bm]; s != "" {
+		return s
+	}
+	return fmt.Sprintf("blendMode(%d)", byte(bm))
 }
 
 // /* Graphic contents flags. (since PSP6)
@@ -289,33 +368,6 @@ func (lt layerType) String() string {
 //   keNodeClosedPSP6        = 0x0128,     /* Node is closed */
 
 // } PSPPolylineNodeTypes;
-
-// /* Blend modes. (since PSP6)
-//  */
-// typedef enum {
-//   PSP_BLEND_NORMAL,
-//   PSP_BLEND_DARKEN,
-//   PSP_BLEND_LIGHTEN,
-//   PSP_BLEND_HUE,
-//   PSP_BLEND_SATURATION,
-//   PSP_BLEND_COLOR,
-//   PSP_BLEND_LUMINOSITY,
-//   PSP_BLEND_MULTIPLY,
-//   PSP_BLEND_SCREEN,
-//   PSP_BLEND_DISSOLVE,
-//   PSP_BLEND_OVERLAY,
-//   PSP_BLEND_HARD_LIGHT,
-//   PSP_BLEND_SOFT_LIGHT,
-//   PSP_BLEND_DIFFERENCE,
-//   PSP_BLEND_DODGE,
-//   PSP_BLEND_BURN,
-//   PSP_BLEND_EXCLUSION,
-//   PSP_BLEND_TRUE_HUE, /* since PSP8 */
-//   PSP_BLEND_TRUE_SATURATION, /* since PSP8 */
-//   PSP_BLEND_TRUE_COLOR, /* since PSP8 */
-//   PSP_BLEND_TRUE_LIGHTNESS, /* since PSP8 */
-//   PSP_BLEND_ADJUST = 255,
-// } PSPBlendModes;
 
 // /* Adjustment layer types. (since PSP6)
 //  */
@@ -508,21 +560,3 @@ func (lt layerType) String() string {
 //   PSP_CREATOR_APP_UNKNOWN = 0,  /* Creator application unknown */
 //   PSP_CREATOR_APP_PAINT_SHOP_PRO /* Creator is Paint Shop Pro */
 // } PSPCreatorAppID;
-
-// /* Layer types.
-//  */
-// typedef enum {
-//   PSP_LAYER_NORMAL = 0,         /* Normal layer */
-//   PSP_LAYER_FLOATING_SELECTION  /* Floating selection layer */
-// } PSPLayerTypePSP5;
-
-// /* Layer types. (since PSP6)
-//  */
-// typedef enum {
-//   keGLTUndefined = 0,           /* Undefined layer type */
-//   keGLTRaster,                  /* Standard raster layer */
-//   keGLTFloatingRasterSelection, /* Floating selection (raster layer) */
-//   keGLTVector,                  /* Vector layer */
-//   keGLTAdjustment,              /* Adjustment layer */
-//   keGLTMask                     /* Mask layer (since PSP8) */
-// } PSPLayerTypePSP6;

@@ -85,7 +85,7 @@ type layer struct {
 	rect                  image.Rectangle
 	savedRect             image.Rectangle
 	opacity               byte
-	blendingMode          byte
+	blendMode             blendMode
 	visible               bool
 	transparencyProtected bool
 	linkGroupID           byte
@@ -134,7 +134,11 @@ func init() {
 // The type of Image returned depends on the PSP contents.
 //
 // Images and layers larger than 65536 pixels on a side or 2^28 pixels in total
-// are rejected.
+// are rejected. A small file can still result in an image of that size, so use
+// DecodeConfig to check the dimensions of untrusted files.
+//
+// Visible raster layers are combined into one image. An UnsupportedError is
+// returned if other kinds of layers, such as vector layers, are visible.
 func Decode(r io.Reader) (img image.Image, err error) {
 	defer catchErrors(&err)
 	d := newDecoder(r)
@@ -329,27 +333,67 @@ func (d *decoder) decodeColorBlock() {
 	}
 }
 
-// decodeLayers returns the image of the first layer that has one, or nil if
-// there is none.
+// decodeLayers returns the combined image of the visible layers, or nil if no
+// layer has pixels.
 func (d *decoder) decodeLayers() image.Image {
-	var img image.Image
-	for d.pos < d.end && img == nil {
+	c := compositor{
+		bounds: image.Rect(0, 0, d.width, d.height),
+		wide:   d.bitDepth == 16 || d.bitDepth == 48,
+	}
+	var found bool
+	for d.pos < d.end {
 		d.readBlock(func(bh *blockHeader) {
-			if bh.id == layerBlock {
-				img = d.decodeLayer(bh)
+			if bh.id != layerBlock {
+				return
+			}
+			layer := d.readLayerInfo(bh)
+			if !d.checkLayerType(&layer) || emptyRect(layer.savedRect) {
+				return
+			}
+			if !layer.visible {
+				found = true
+				return
+			}
+			d.readLayerCounts(&layer)
+			if l := d.decodeLayer(&layer); l != nil {
+				c.add(l)
+				found = true
 			}
 		})
 	}
-	return img
+	if !found {
+		return nil
+	}
+	return c.image()
 }
 
-// decodeLayer returns the image of a layer, or nil if the layer has no pixels.
-func (d *decoder) decodeLayer(bh *blockHeader) image.Image {
-	layer := d.readLayerInfo(bh)
+// checkLayerType reports whether a layer has pixels to draw. Layers that would
+// change the image in a way that is not supported cause an error.
+func (d *decoder) checkLayerType(l *layer) bool {
+	switch l.layerType {
+	case layerRaster, layerFloatingRasterSelection:
+		return true
+	case layerVector, layerAdjustment, layerMask:
+		if !l.visible {
+			return false
+		}
+	}
+	// Unknown types may be groups, which affect other layers even when hidden.
+	d.error(UnsupportedError(fmt.Sprintf("unsupported layer type %s", l.layerType)))
+	return false
+}
+
+// decodeLayer decodes the channels of a visible raster layer. It returns nil if
+// the layer has no pixels.
+func (d *decoder) decodeLayer(layer *layer) *rasterLayer {
+	if blendFuncs[layer.blendMode] == nil {
+		d.error(UnsupportedError(fmt.Sprintf("unsupported blend mode %s", layer.blendMode)))
+	}
+	d.checkRect(layer.rect, layer.savedRect)
 
 	// Image channels, indexed by channel type.
 	var channels [4][]byte
-	var mask []byte
+	var transMask, userMaskData []byte
 	var found bool
 	for d.pos < d.end {
 		d.readBlock(func(bh *blockHeader) {
@@ -357,9 +401,6 @@ func (d *decoder) decodeLayer(bh *blockHeader) image.Image {
 				return
 			}
 			ch := d.readChannelInfo(bh)
-			if layer.savedRect.Dx() == 0 || layer.savedRect.Dy() == 0 {
-				return
-			}
 			switch ch.bitmapType {
 			case dibImage:
 				first, last := d.imageChannels()
@@ -369,17 +410,23 @@ func (d *decoder) decodeLayer(bh *blockHeader) image.Image {
 				if channels[ch.channelType] != nil {
 					d.error(FormatError(fmt.Sprintf("duplicate channel %s", ch.channelType)))
 				}
-				d.checkLayerRect(&layer)
 				channels[ch.channelType] = d.readChannelData(int64(ch.compressedLen), d.channelSize(layer.savedRect))
 				found = true
 			case dibTransMask:
-				if mask != nil {
+				if transMask != nil {
 					d.error(FormatError("duplicate transparency mask"))
 				}
-				d.checkLayerRect(&layer)
-				mask = d.readMask(int64(ch.compressedLen), layer.savedRect)
+				transMask = d.readMask(int64(ch.compressedLen), layer.savedRect)
+			case dibUserMask:
+				if layer.maskDisabled {
+					return
+				}
+				if userMaskData != nil {
+					d.error(FormatError("duplicate user mask"))
+				}
+				d.checkRect(layer.maskRectangle, layer.savedMaskRectangle)
+				userMaskData = d.readMask(int64(ch.compressedLen), layer.savedMaskRectangle)
 			}
-			// TODO: ignoring other bitmap types (e.g. user mask)
 		})
 	}
 	if !found {
@@ -391,11 +438,46 @@ func (d *decoder) decodeLayer(bh *blockHeader) image.Image {
 			d.error(FormatError(fmt.Sprintf("missing channel %s", ct)))
 		}
 	}
-	img := d.newImage(layer.savedRect, &channels)
-	if mask != nil {
-		img = applyMask(img, mask)
+
+	img := d.newImage(d.canvasRect(layer.rect, layer.savedRect), &channels)
+	if transMask != nil {
+		img = toNRGBA(img, transMask)
 	}
-	return img
+	l := &rasterLayer{img: img, opacity: layer.opacity, blend: layer.blendMode}
+	if userMaskData != nil {
+		l.mask = &userMask{
+			data:   userMaskData,
+			rect:   d.canvasRect(layer.maskRectangle, layer.savedMaskRectangle),
+			invert: layer.invertMaskOnBlend,
+		}
+		// The value of a mask outside its rectangle is not documented.
+		if visible := img.Bounds().Intersect(image.Rect(0, 0, d.width, d.height)); !visible.In(l.mask.rect) {
+			d.error(UnsupportedError("user mask smaller than its layer"))
+		}
+	}
+	return l
+}
+
+// canvasRect returns the position on the canvas of a saved rectangle, which is
+// relative to the rectangle it belongs to.
+func (d *decoder) canvasRect(r, saved image.Rectangle) image.Rectangle {
+	const limit = 1 << 30
+	if r.Min.X < -limit || r.Min.X > limit || r.Min.Y < -limit || r.Min.Y > limit {
+		d.error(FormatError("layer position out of range"))
+	}
+	return saved.Add(r.Min)
+}
+
+func emptyRect(r image.Rectangle) bool {
+	return r.Min.X == r.Max.X || r.Min.Y == r.Max.Y
+}
+
+// imageChannels returns the range of channel types that make up an image.
+func (d *decoder) imageChannels() (first, last channelType) {
+	if d.bitDepth >= 24 {
+		return channelRed, channelBlue
+	}
+	return channelComposite, channelComposite
 }
 
 // channelSize returns the size in bytes of an uncompressed image channel.
@@ -416,7 +498,7 @@ func bilevelStride(width int64) int64 {
 	return (width + 31) / 32 * 4
 }
 
-// readMask reads a transparency mask and returns it with 8 bits per pixel, or
+// readMask reads a transparency or user mask and returns it with 8 bits per pixel, or
 // 16 bits in little-endian order if that is how it is stored.
 func (d *decoder) readMask(compressedLen int64, r image.Rectangle) []byte {
 	size := int64(r.Dx()) * int64(r.Dy())
@@ -426,26 +508,18 @@ func (d *decoder) readMask(compressedLen int64, r image.Rectangle) []byte {
 	return d.readChannelData(compressedLen, size)
 }
 
-// imageChannels returns the range of channel types that make up an image.
-func (d *decoder) imageChannels() (first, last channelType) {
-	if d.bitDepth >= 24 {
-		return channelRed, channelBlue
-	}
-	return channelComposite, channelComposite
-}
-
-func (d *decoder) checkLayerRect(l *layer) {
-	r, s := l.rect, l.savedRect
+// checkRect validates a rectangle and the part of it that is saved in the file.
+func (d *decoder) checkRect(r, s image.Rectangle) {
 	width, height := int64(r.Max.X)-int64(r.Min.X), int64(r.Max.Y)-int64(r.Min.Y)
 	d.checkSize(width, height)
-	// The saved rectangle is relative to the layer rectangle.
+	// The saved rectangle is relative to the other one.
 	if s.Min.X < 0 || s.Min.Y < 0 || s.Min.X >= s.Max.X || s.Min.Y >= s.Max.Y ||
 		int64(s.Max.X) > width || int64(s.Max.Y) > height {
-		d.error(FormatError("invalid saved layer rectangle"))
+		d.error(FormatError("invalid saved rectangle"))
 	}
 }
 
-// readLayerInfo reads the layer attributes up to the first channel block.
+// readLayerInfo reads the layer attributes.
 func (d *decoder) readLayerInfo(bh *blockHeader) layer {
 	var layer layer
 	start := d.pos
@@ -459,10 +533,20 @@ func (d *decoder) readLayerInfo(bh *blockHeader) layer {
 		layer.name = strings.TrimSpace(d.readString(256))
 	}
 	layer.layerType = layerType(d.readByte())
+	if d.versionMajor < 4 {
+		switch layer.layerType {
+		case layerNormalV3:
+			layer.layerType = layerRaster
+		case layerFloatingSelectionV3:
+			layer.layerType = layerFloatingRasterSelection
+		default:
+			d.error(UnsupportedError(fmt.Sprintf("unsupported layer type %d", byte(layer.layerType))))
+		}
+	}
 	layer.rect = d.readRect()
 	layer.savedRect = d.readRect()
 	layer.opacity = d.readByte()
-	layer.blendingMode = d.readByte()
+	layer.blendMode = blendMode(d.readByte())
 	layer.visible = d.readByte() != 0
 	layer.transparencyProtected = d.readByte() != 0
 	layer.linkGroupID = d.readByte()
@@ -474,21 +558,25 @@ func (d *decoder) readLayerInfo(bh *blockHeader) layer {
 	layer.blendRangeCount = d.readUint16()
 	// TODO: 5 blend ranges, each a 4 byte source and a 4 byte destination range
 	d.skipTo(start + infoLen)
+	return layer
+}
 
+// readLayerCounts reads the part of a layer between its attributes and its
+// first channel.
+func (d *decoder) readLayerCounts(layer *layer) {
 	if d.versionMajor < 4 {
 		layer.bitmapCount = d.readUint16()
 		layer.channelCount = d.readUint16()
-		return layer
+		return
 	}
 	for d.atBlock() {
 		d.readBlock(func(*blockHeader) {}) // layer extension
 	}
-	start = d.pos
+	start := d.pos
 	chunkLen := int64(d.readUint32())
 	layer.bitmapCount = d.readUint16()
 	layer.channelCount = d.readUint16()
 	d.skipTo(start + chunkLen)
-	return layer
 }
 
 type channelInfo struct {
@@ -655,19 +743,29 @@ func unpackBilevel(data []byte, width, height int) []byte {
 	return pix
 }
 
-// applyMask returns an image with the alpha channel taken from a mask that has
-// 1 byte per pixel, or 2 in little-endian order. The image must be opaque and
-// is reused if possible.
-func applyMask(img image.Image, mask []byte) image.Image {
+// toNRGBA converts an opaque image to NRGBA or NRGBA64, with the alpha channel
+// taken from a mask that has 1 byte per pixel, or 2 in little-endian order.
+// Without a mask the alpha channel is not changed. The image is reused if
+// possible.
+func toNRGBA(img image.Image, mask []byte) image.Image {
 	r := img.Bounds()
 	n := r.Dx() * r.Dy()
 	alpha := func(i int) (hi, lo byte) {
-		if len(mask) == n {
+		switch len(mask) {
+		case 0:
+			return 255, 255
+		case n:
 			return mask[i], mask[i]
 		}
 		return mask[i*2+1], mask[i*2]
 	}
 
+	switch img.(type) {
+	case *image.NRGBA, *image.NRGBA64:
+		if mask == nil {
+			return img
+		}
+	}
 	switch src := img.(type) {
 	case *image.Gray16:
 		dst := image.NewNRGBA64(r)
