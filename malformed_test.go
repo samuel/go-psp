@@ -5,8 +5,11 @@ import (
 	"compress/zlib"
 	"encoding/binary"
 	"errors"
+	"image"
 	"io"
+	"math/rand/v2"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -190,6 +193,66 @@ func TestDecodeSynthetic(t *testing.T) {
 			}
 			if _, pix := pixels(t, img); !bytes.Equal(pix, tt.want) {
 				t.Errorf("pixels = %v, want %v", pix, tt.want)
+			}
+		})
+	}
+}
+
+// TestDecodeLargeChannels decodes channels that are much larger than the
+// buffers of the readers involved.
+func TestDecodeLargeChannels(t *testing.T) {
+	const width, height = 301, 200
+	rnd := rand.New(rand.NewPCG(1, 2))
+	want := make([]byte, width*height*4)
+	var planes [3][]byte
+	for c := range planes {
+		planes[c] = make([]byte, width*height)
+		for i := range planes[c] {
+			planes[c][i] = byte(rnd.Uint32())
+			want[i*4+c] = planes[c][i]
+			want[i*4+3] = 255
+		}
+	}
+
+	encodeRLE := func(data []byte) []byte {
+		var b []byte
+		for run := range slices.Chunk(data, 128) {
+			b = append(b, byte(len(run)))
+			b = append(b, run...)
+		}
+		return b
+	}
+	tests := []struct {
+		name   string
+		comp   compression
+		encode func([]byte) []byte
+	}{
+		{"none", compressionNone, func(b []byte) []byte { return b }},
+		{"rle", compressionRLE, encodeRLE},
+		{"lz77", compressionLZ77, func(b []byte) []byte { return deflate(t, b) }},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			f := newTestFile(24)
+			f.comp = tt.comp
+			f.width, f.height = width, height
+			f.rect = [4]int32{0, 0, width, height}
+			f.saved = f.rect
+			for c, plane := range planes {
+				f.channels = append(f.channels, testChannel{
+					channel: channelRed + channelType(c),
+					data:    tt.encode(plane),
+				})
+			}
+			img, err := Decode(bytes.NewReader(f.bytes()))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if want := image.Rect(0, 0, width, height); img.Bounds() != want {
+				t.Errorf("bounds = %v, want %v", img.Bounds(), want)
+			}
+			if typ, pix := pixels(t, img); typ != "RGBA" || !bytes.Equal(pix, want) {
+				t.Errorf("wrong pixels in %s image", typ)
 			}
 		})
 	}

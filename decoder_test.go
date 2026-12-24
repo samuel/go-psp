@@ -21,7 +21,6 @@ var decodeTests = []struct {
 	typ      string
 	sum      string // SHA-256 of the pixel data, empty if the output is incomplete
 }{
-	{optionalFile, image.Rect(0, 0, 620, 382), "RGBA", "c317c90d114fee66f5dbc00dd38401bb2d21c45d26cec823a78bf36961f732aa"},
 	// TODO: only the first layer is returned
 	{"left-corners.pspimage", image.Rect(0, 0, 6, 50), "RGBA", ""},
 	{"v10a-paletted-lz77.pspimage", image.Rect(0, 0, 80, 80), "Paletted", palettedSum},
@@ -46,16 +45,9 @@ var decodeTests = []struct {
 	{"v9-paletted-lz77.pspimage", image.Rect(0, 0, 80, 80), "Paletted", palettedSum},
 }
 
-// optionalFile is not in the repository. Tests that use it are skipped if it is
-// missing.
-const optionalFile = "3000939.psp"
-
 func readTestFile(t *testing.T, filename string) []byte {
 	t.Helper()
 	data, err := os.ReadFile(filepath.Join("testdata", filename))
-	if filename == optionalFile && errors.Is(err, os.ErrNotExist) {
-		t.Skipf("%s is not available", filename)
-	}
 	if err != nil {
 		t.Fatal(err)
 	}
