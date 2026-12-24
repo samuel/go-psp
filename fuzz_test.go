@@ -14,6 +14,7 @@ func FuzzDecode(f *testing.F) {
 	// Seed the fuzzer with all test files that successfully decode
 	files, err := filepath.Glob("testdata/*.psp*")
 	if err == nil {
+		files = append(files, "testdata/psp-converter/message.psp")
 		for _, filename := range files {
 			data, err := os.ReadFile(filename)
 			if err != nil {

@@ -4,6 +4,8 @@ import (
 	"bufio"
 	"bytes"
 	"image"
+	"image/draw"
+	"image/jpeg"
 	"math"
 )
 
@@ -32,7 +34,8 @@ func catchUnsupported(fn func()) (err error) {
 
 // decodeEmbeddedComposite decodes the image of all layers combined that the
 // application saved in the composite image bank. It returns nil if there is
-// none with the size and bit depth of the canvas and lossless compression.
+// none with the size and bit depth of the canvas. JPEG is used only if there is
+// no lossless one.
 func (d *decoder) decodeEmbeddedComposite() *rasterLayer {
 	if d.compositeBank == nil {
 		return nil
@@ -53,20 +56,33 @@ func (d *decoder) decodeEmbeddedComposite() *rasterLayer {
 	// The bank has a block of attributes for each image, followed by the images
 	// in the same order.
 	var attributes, images int
-	composite := -1
+	lossless, lossy := -1, -1
 	var l *rasterLayer
 	bank.skipChunk() // image count
 	for l == nil && bank.pos < bank.end {
 		bank.readBlock(func(bh *blockHeader) {
 			switch bh.id {
 			case compositeAttributesBlock:
-				if composite < 0 && bank.readCompositeAttributes() {
-					composite = attributes
+				comp, ok := bank.readCompositeAttributes()
+				switch {
+				case !ok:
+				case comp == compressionJPEG:
+					if lossy < 0 {
+						lossy = attributes
+					}
+				case lossless < 0:
+					lossless = attributes
+					bank.comp = comp
 				}
 				attributes++
-			case thumbnailBlock, jpegBlock:
-				if images == composite && bh.id == thumbnailBlock {
+			case thumbnailBlock:
+				if images == lossless {
 					l = bank.decodeCompositeImage()
+				}
+				images++
+			case jpegBlock:
+				if images == lossy && lossless < 0 {
+					l = bank.decodeJPEGComposite()
 				}
 				images++
 			}
@@ -78,27 +94,73 @@ func (d *decoder) decodeEmbeddedComposite() *rasterLayer {
 	return l
 }
 
-// readCompositeAttributes reports whether the attributes are those of a usable
-// composite, and if so prepares for decoding it.
-func (d *decoder) readCompositeAttributes() bool {
+// readCompositeAttributes returns the compression of an image in the bank, and
+// whether it is a composite that can replace the layers.
+func (d *decoder) readCompositeAttributes() (comp compression, ok bool) {
 	d.readUint32() // chunk length
 	width, height := d.readUint32(), d.readUint32()
 	bitDepth := d.readUint16()
-	comp := compression(d.readUint16())
+	comp = compression(d.readUint16())
 	planeCount := d.readUint16()
 	d.readUint32() // number of colors
 	typ := compositeImageType(d.readUint16())
 
 	if typ != compositeImageFull || int64(width) != int64(d.width) || int64(height) != int64(d.height) ||
 		bitDepth != d.bitDepth || planeCount != 1 {
-		return false
+		return comp, false
 	}
 	switch comp {
 	case compressionNone, compressionRLE, compressionLZ77:
-		d.comp = comp
-		return true
+		return comp, true
+	case compressionJPEG:
+		return comp, d.bitDepth == 24 || d.bitDepth == 8 && d.grayscale
 	}
-	return false
+	return comp, false
+}
+
+// wholeImageLayer returns a layer without pixels that is the whole image.
+func (d *decoder) wholeImageLayer() *rasterLayer {
+	return &rasterLayer{rect: d.bounds(), opacity: math.MaxUint8, blend: blendNormal}
+}
+
+func (d *decoder) decodeJPEGComposite() *rasterLayer {
+	start := d.pos
+	infoLen := int64(d.readUint32())
+	compressedLen := int64(d.readUint32())
+	d.skipTo(start + infoLen)
+	if compressedLen > d.end-d.pos {
+		d.error(FormatError("JPEG data exceeds block"))
+	}
+	l := d.wholeImageLayer()
+	if d.configOnly {
+		return l
+	}
+
+	data := d.readBytes(compressedLen)
+	// Check the size before the pixels are allocated.
+	cfg, err := jpeg.DecodeConfig(bytes.NewReader(data))
+	if err != nil {
+		d.error(err)
+	}
+	if cfg.Width != d.width || cfg.Height != d.height {
+		d.error(FormatError("wrong size of JPEG composite"))
+	}
+	img, err := jpeg.Decode(bytes.NewReader(data))
+	if err != nil {
+		d.error(err)
+	}
+	if d.grayscale {
+		dst := image.NewGray(l.rect)
+		draw.Draw(dst, dst.Rect, img, image.Point{}, draw.Src)
+		l.img = dst
+		return l
+	}
+	// JPEG images are opaque, so RGBA and NRGBA pixels are the same. Drawing to
+	// RGBA is faster.
+	dst := image.NewRGBA(l.rect)
+	draw.Draw(dst, dst.Rect, img, image.Point{}, draw.Src)
+	l.img = &image.NRGBA{Pix: dst.Pix, Stride: dst.Stride, Rect: dst.Rect}
+	return l
 }
 
 // decodeCompositeImage returns nil if there are no image channels.
@@ -127,12 +189,8 @@ func (d *decoder) decodeCompositeImage() *rasterLayer {
 		return nil
 	}
 	d.checkBitmap(&b)
-	l := &rasterLayer{
-		rect:        d.bounds(),
-		transparent: b.transMask != nil,
-		opacity:     math.MaxUint8,
-		blend:       blendNormal,
-	}
+	l := d.wholeImageLayer()
+	l.transparent = b.transMask != nil
 	if !d.configOnly {
 		l.img = d.bitmapImage(l.rect, &b)
 	}

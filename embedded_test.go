@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"image"
+	"image/jpeg"
 	"strings"
 	"testing"
 )
@@ -72,6 +73,70 @@ func TestDecodeEmbeddedComposite(t *testing.T) {
 	}
 }
 
+// TestDecodeJPEGComposite decodes files with vector layers that have only a JPEG
+// composite.
+func TestDecodeJPEGComposite(t *testing.T) {
+	type pixel struct {
+		p    image.Point
+		want [3]int
+	}
+	// The colors are those that ImageMagick decodes.
+	tests := []struct {
+		filename      string
+		width, height int
+		pixels        []pixel
+	}{
+		{"psp-converter/flag_brazil.psp", 400, 400, []pixel{
+			{image.Pt(5, 5), [3]int{255, 255, 255}},
+			{image.Pt(200, 125), [3]int{255, 235, 97}},
+			{image.Pt(200, 200), [3]int{0, 139, 229}},
+			{image.Pt(60, 200), [3]int{64, 185, 32}},
+			{image.Pt(200, 290), [3]int{255, 221, 52}},
+		}},
+		{"psp-converter/message.psp", 320, 320, []pixel{
+			{image.Pt(10, 10), [3]int{255, 255, 255}},
+			{image.Pt(160, 120), [3]int{216, 216, 254}},
+			{image.Pt(160, 160), [3]int{209, 210, 254}},
+		}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.filename, func(t *testing.T) {
+			data := readTestFile(t, tt.filename)
+			img, err := Decode(bytes.NewReader(data))
+			if err != nil {
+				t.Fatal(err)
+			}
+			checkConfig(t, data, img)
+			if want := image.Rect(0, 0, tt.width, tt.height); img.Bounds() != want {
+				t.Fatalf("bounds = %v, want %v", img.Bounds(), want)
+			}
+			for _, p := range tt.pixels {
+				c := img.(*image.NRGBA).NRGBAAt(p.p.X, p.p.Y)
+				// JPEG decoders round differently.
+				const tolerance = 4
+				for i, got := range [3]byte{c.R, c.G, c.B} {
+					if d := int(got) - p.want[i]; d < -tolerance || d > tolerance {
+						t.Errorf("%v: color = %v, want %v", p.p, c, p.want)
+						break
+					}
+				}
+				if c.A != 255 {
+					t.Errorf("%v: alpha = %d", p.p, c.A)
+				}
+			}
+		})
+	}
+}
+
+func encodeJPEG(t *testing.T, img image.Image) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	if err := jpeg.Encode(&buf, img, &jpeg.Options{Quality: 100}); err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes()
+}
+
 // testComposite describes an image in the composite image bank.
 type testComposite struct {
 	typ           compositeImageType
@@ -80,9 +145,10 @@ type testComposite struct {
 	comp          compression
 	palette       []byte // gray levels, no color block if nil
 	channels      []testChannel
+	jpeg          []byte
 }
 
-// compositeBank returns a composite image bank block. JPEG images have no data.
+// compositeBank returns a composite image bank block.
 func (f *testFile) compositeBank(images ...testComposite) []byte {
 	b := le.AppendUint32(nil, 8)
 	b = le.AppendUint32(b, uint32(len(images)))
@@ -99,7 +165,11 @@ func (f *testFile) compositeBank(images ...testComposite) []byte {
 	}
 	for _, c := range images {
 		if c.comp == compressionJPEG {
-			b = append(b, f.block(jpegBlock, 0, nil)...)
+			j := le.AppendUint32(nil, 14)
+			j = le.AppendUint32(j, uint32(len(c.jpeg)))
+			j = le.AppendUint32(j, 0) // uncompressed length
+			j = le.AppendUint16(j, uint16(dibThumbnail))
+			b = append(b, f.block(jpegBlock, 0, append(j, c.jpeg...))...)
 			continue
 		}
 		i := le.AppendUint32(nil, 8)
@@ -141,7 +211,11 @@ func TestDecodeSyntheticComposite(t *testing.T) {
 	thumbnail := testComposite{typ: compositeImageThumbnail, width: 2, height: 1, depth: 24, channels: []testChannel{
 		channel(channelRed, 9, 9), channel(channelGreen, 9, 9), channel(channelBlue, 9, 9),
 	}}
-	jpeg := testComposite{typ: compositeImageThumbnail, width: 2, height: 1, depth: 24, comp: compressionJPEG}
+	jpegThumbnail := testComposite{typ: compositeImageThumbnail, width: 2, height: 1, depth: 24, comp: compressionJPEG}
+	fullJPEG := func(depth uint16, data []byte) testComposite {
+		return testComposite{width: 2, height: 1, depth: depth, comp: compressionJPEG, jpeg: data}
+	}
+	whiteJPEG := encodeJPEG(t, &image.Gray{Pix: []byte{255, 255}, Stride: 2, Rect: image.Rect(0, 0, 2, 1)})
 	const unsupported = "unsupported layer type"
 
 	tests := []struct {
@@ -155,7 +229,7 @@ func TestDecodeSyntheticComposite(t *testing.T) {
 	}{
 		{"24-bit", 24, nil, []testComposite{full(24, rgb...)}, "NRGBA", pix24, ""},
 		{"24-bit mask", 24, nil, []testComposite{full(24, append(rgb[:3:3], mask(0, 9))...)}, "NRGBA", []byte{1, 3, 5, 0, 2, 4, 6, 9}, ""},
-		{"after JPEG", 24, nil, []testComposite{jpeg, full(24, rgb...)}, "NRGBA", pix24, ""},
+		{"after JPEG", 24, nil, []testComposite{jpegThumbnail, full(24, rgb...)}, "NRGBA", pix24, ""},
 		{"after thumbnail", 24, nil, []testComposite{thumbnail, full(24, rgb...)}, "NRGBA", pix24, ""},
 		{"before thumbnail", 24, nil, []testComposite{full(24, rgb...), thumbnail}, "NRGBA", pix24, ""},
 		{"other compression than layers", 24, func(f *testFile) { f.comp = compressionLZ77 }, []testComposite{full(24, rgb...)}, "NRGBA", pix24, ""},
@@ -169,9 +243,17 @@ func TestDecodeSyntheticComposite(t *testing.T) {
 		{"own palette", 8, nil, []testComposite{with(full(8, channel(0, 0, 5)), func(c *testComposite) { c.palette = []byte{60, 50, 40, 30, 20, 10} })},
 			"Paletted", []byte{0, 5}, ""},
 
+		{"JPEG", 24, nil, []testComposite{fullJPEG(24, whiteJPEG)}, "NRGBA", bytes.Repeat([]byte{255}, 8), ""},
+		{"gray JPEG", 8, setGray, []testComposite{fullJPEG(8, whiteJPEG)}, "Gray", []byte{255, 255}, ""},
+		{"lossless after JPEG", 24, nil, []testComposite{fullJPEG(24, whiteJPEG), full(24, rgb...)}, "NRGBA", pix24, ""},
+		{"lossless before JPEG", 24, nil, []testComposite{full(24, rgb...), fullJPEG(24, whiteJPEG)}, "NRGBA", pix24, ""},
+
 		{"no images", 24, nil, []testComposite{}, "", nil, unsupported},
-		{"only thumbnails", 24, nil, []testComposite{thumbnail, jpeg}, "", nil, unsupported},
-		{"JPEG composite", 24, nil, []testComposite{with(jpeg, func(c *testComposite) { c.typ = compositeImageFull })}, "", nil, unsupported},
+		{"only thumbnails", 24, nil, []testComposite{thumbnail, jpegThumbnail}, "", nil, unsupported},
+		{"JPEG without data", 24, nil, []testComposite{fullJPEG(24, nil)}, "", nil, "unexpected EOF"},
+		{"JPEG of another size", 24, nil, []testComposite{fullJPEG(24, encodeJPEG(t, image.NewGray(image.Rect(0, 0, 3, 1))))}, "", nil, "wrong size of JPEG composite"},
+		{"JPEG in 48-bit", 48, nil, []testComposite{fullJPEG(24, whiteJPEG)}, "", nil, unsupported},
+		{"JPEG in paletted", 8, nil, []testComposite{fullJPEG(8, whiteJPEG)}, "", nil, unsupported},
 		{"smaller composite", 24, nil, []testComposite{with(full(24, rgb...), func(c *testComposite) { c.width = 1 })}, "", nil, unsupported},
 		{"larger composite", 24, nil, []testComposite{with(full(24, rgb...), func(c *testComposite) { c.height = 2 })}, "", nil, unsupported},
 		{"lower bit depth", 48, nil, []testComposite{full(24, rgb...)}, "", nil, unsupported},
@@ -233,7 +315,9 @@ func TestDecodeCompositeUse(t *testing.T) {
 		{"vector", []testLayer{raster, {typ: layerVector}}, fromComposite},
 		{"adjustment after two layers", []testLayer{raster, raster, {typ: layerAdjustment}}, fromComposite},
 		{"mask layer", []testLayer{raster, {typ: layerMask}}, fromComposite},
-		{"hidden unknown layer", []testLayer{raster, {typ: 6, hidden: true}}, fromComposite},
+		{"hidden mask layer", []testLayer{raster, {typ: layerMask, hidden: true}}, fromLayers},
+		{"hidden group", []testLayer{{typ: layerGroup, hidden: true}, raster}, fromComposite},
+		{"hidden unknown layer", []testLayer{raster, {typ: 7, hidden: true}}, fromComposite},
 		{"unknown blend mode", []testLayer{raster, unknownBlend}, fromComposite},
 		{"small user mask", []testLayer{smallMask}, fromComposite},
 	}

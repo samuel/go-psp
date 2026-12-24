@@ -106,8 +106,9 @@ func init() {
 //
 // Visible raster layers are combined into one image. If a layer is not
 // supported, such as a visible vector layer, the result is the composite image
-// that is embedded in the file, in which transparent areas may be white. An
-// UnsupportedError is returned if there is no lossless, full-size composite.
+// that is embedded in the file. Transparent areas may be white in it, and it may
+// have JPEG artifacts. An UnsupportedError is returned if there is no full-size
+// composite.
 func Decode(r io.Reader) (img image.Image, err error) {
 	defer catchErrors(&err)
 	d := newDecoder(r)
@@ -378,7 +379,7 @@ func (d *decoder) checkLayerType(l *layer) bool {
 			return false
 		}
 	}
-	// Unknown types may be groups, which affect other layers even when hidden.
+	// Groups affect the layers in them even when hidden, and unknown types may too.
 	d.error(UnsupportedError(fmt.Sprintf("unsupported layer type %s", l.layerType)))
 	return false
 }

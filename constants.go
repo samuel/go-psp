@@ -230,6 +230,7 @@ const (
 	layerFloatingRasterSelection                  // Floating selection (raster layer)
 	layerVector                                   // Vector layer
 	layerAdjustment                               // Adjustment layer
+	layerGroup                                    // Group layer (since PSP8)
 	layerMask                                     // Mask layer (since PSP8)
 )
 
@@ -251,6 +252,8 @@ func (lt layerType) String() string {
 		return "layerVector"
 	case layerAdjustment:
 		return "layerAdjustment"
+	case layerGroup:
+		return "layerGroup"
 	case layerMask:
 		return "layerMask"
 	}

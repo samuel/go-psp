@@ -66,37 +66,48 @@ func TestCompositeReference(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			img := decoded.(*image.NRGBA)
-			ref := readComposite(t, data)
-			refAlpha := ref[[2]uint16{uint16(dibCompositeTransMask), 0}]
-			if refAlpha == nil && filename == "left-corners.pspimage" {
-				t.Fatal("missing reference alpha")
-			}
-
-			for i := range len(img.Pix) / 4 {
-				p := image.Pt(i%img.Rect.Dx(), i/img.Rect.Dx())
-				got := img.Pix[i*4:][:4]
-				if refAlpha != nil && got[3] != refAlpha[i] {
-					t.Fatalf("%v: alpha = %d, want %d", p, got[3], refAlpha[i])
-				}
-				var tolerance float64
-				if filename == "left-corners.pspimage" && (p.In(softLight[0]) || p.In(softLight[1])) {
-					tolerance = 13
-				}
-				for c := range 3 {
-					v := float64(got[c])
-					if refAlpha == nil {
-						// The reference is flattened onto white.
-						a := float64(got[3]) / 255
-						v = math.Round(v*a + 255*(1-a))
+			var tolerance func(image.Point) float64
+			if filename == "left-corners.pspimage" {
+				tolerance = func(p image.Point) float64 {
+					if p.In(softLight[0]) || p.In(softLight[1]) {
+						return 13
 					}
-					want := float64(ref[[2]uint16{uint16(dibComposite), uint16(c + 1)}][i])
-					if math.Abs(v-want) > tolerance {
-						t.Fatalf("%v: component %d = %v, want %v", p, c, v, want)
-					}
+					return 0
 				}
 			}
+			compareComposite(t, data, decoded.(*image.NRGBA), tolerance)
 		})
+	}
+}
+
+// compareComposite compares an image with the lossless composite in the file it
+// was decoded from. Differences are not allowed if tolerance is nil.
+func compareComposite(t *testing.T, data []byte, img *image.NRGBA, tolerance func(image.Point) float64) {
+	t.Helper()
+	ref := readComposite(t, data)
+	refAlpha := ref[[2]uint16{uint16(dibCompositeTransMask), 0}]
+	for i := range len(img.Pix) / 4 {
+		p := image.Pt(i%img.Rect.Dx(), i/img.Rect.Dx())
+		got := img.Pix[i*4:][:4]
+		if refAlpha != nil && got[3] != refAlpha[i] {
+			t.Fatalf("%v: alpha = %d, want %d", p, got[3], refAlpha[i])
+		}
+		var maxDiff float64
+		if tolerance != nil {
+			maxDiff = tolerance(p)
+		}
+		for c := range 3 {
+			v := float64(got[c])
+			if refAlpha == nil {
+				// The reference is flattened onto white.
+				a := float64(got[3]) / 255
+				v = math.Round(v*a + 255*(1-a))
+			}
+			want := float64(ref[[2]uint16{uint16(dibComposite), uint16(c + 1)}][i])
+			if math.Abs(v-want) > maxDiff {
+				t.Fatalf("%v: component %d = %v, want %v", p, c, v, want)
+			}
+		}
 	}
 }
 
@@ -148,7 +159,10 @@ func TestDecodeLayers(t *testing.T) {
 		{"visible vector", []testLayer{pixel(0, 0, 3, 255), {typ: layerVector}}, nil},
 		{"visible adjustment", []testLayer{pixel(0, 0, 3, 255), {typ: layerAdjustment}}, nil},
 		{"visible mask layer", []testLayer{pixel(0, 0, 3, 255), {typ: layerMask}}, nil},
-		{"hidden unknown layer", []testLayer{pixel(0, 0, 3, 255), {typ: 6, hidden: true}}, nil},
+		{"hidden mask layer", []testLayer{pixel(0, 0, 3, 255), {typ: layerMask, hidden: true}}, []byte{3, 255, 0, 0}},
+		{"visible group", []testLayer{pixel(0, 0, 3, 255), {typ: layerGroup}}, nil},
+		{"hidden group", []testLayer{pixel(0, 0, 3, 255), {typ: layerGroup, hidden: true}}, nil},
+		{"hidden unknown layer", []testLayer{pixel(0, 0, 3, 255), {typ: 7, hidden: true}}, nil},
 		{"unknown blend mode", []testLayer{with(pixel(0, 0, 3, 255), func(l *testLayer) { l.blend = 21 })}, nil},
 	}
 	for _, tt := range tests {
