@@ -27,11 +27,15 @@ Visible layers are combined into one image. A file with one opaque layer that co
 its native type, such as `*image.Paletted`. Other files decode to `*image.NRGBA`, or `*image.NRGBA64`
 if they have 16 bits per component.
 
+Files with layers that are not supported decode to the composite image that Paint Shop Pro embeds in the
+file, if it is lossless and has the size and bit depth of the image. The layers that need it are layer
+groups, unknown layer types, visible vector, adjustment or mask layers, and layers with a user mask that
+does not cover them. The composite may not store transparency, in which case transparent areas are white.
+Without a usable composite these files return an error.
+
 Limitations:
 
-- 4-bit images, layer groups, unknown layer types, and visible vector, adjustment or mask layers
-  return an error.
-- User masks that do not cover their layer return an error.
+- 4-bit images return an error.
 - Blend modes use the W3C formulas. Soft light differs from Paint Shop Pro by up to 13 of 255 levels
   in the one sample available. The hue, saturation, color and luminosity modes are approximations.
 - Dissolve is treated as normal, and blend ranges are ignored.

@@ -26,6 +26,14 @@ func FuzzDecode(f *testing.F) {
 		}
 	}
 
+	for _, filename := range []string{"left-corners.pspimage", "v13-rgba-lz77.pspimage"} {
+		data, err := os.ReadFile(filepath.Join("testdata", filename))
+		if err != nil {
+			f.Fatal(err)
+		}
+		f.Add(withVectorLayer(f, data)) // decodes to the embedded composite
+	}
+
 	f.Fuzz(func(t *testing.T, data []byte) {
 		cfg, err := DecodeConfig(bytes.NewReader(data))
 		if err != nil {

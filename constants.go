@@ -160,6 +160,14 @@ const (
 	compressionJPEG // only used by thumbnail and composite images (since PSP6)
 )
 
+// Types of images in the composite image bank (PSPCompositeImageType)
+type compositeImageType uint16
+
+const (
+	compositeImageFull      compositeImageType = iota // Composite of all layers
+	compositeImageThumbnail                           // Thumbnail
+)
+
 // Picture tube placement mode (TubePlacementMode)
 type tubePlacementMode uint16 //nolint:unused // documents the format
 

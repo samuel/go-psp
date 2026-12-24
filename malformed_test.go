@@ -161,19 +161,23 @@ func (f *testFile) layerBlock(tl *testLayer) []byte {
 	l = le.AppendUint16(l, uint16(len(tl.channels)))
 	initLen := len(l)
 	for _, ch := range tl.channels {
-		var c []byte
-		if f.version >= 4 {
-			c = le.AppendUint32(c, 16)
-		}
-		c = le.AppendUint32(c, uint32(int32(len(ch.data))+ch.lenDiff))
-		c = le.AppendUint32(c, 0)
-		c = le.AppendUint16(c, uint16(ch.bitmap))
-		c = le.AppendUint16(c, uint16(ch.channel))
-		c = append(c, ch.data...)
-		c = append(c, make([]byte, ch.slack)...)
-		l = append(l, f.block(channelBlock, 12, c)...)
+		l = append(l, f.channelBlock(ch)...)
 	}
 	return f.block(layerBlock, initLen, l)
+}
+
+func (f *testFile) channelBlock(ch testChannel) []byte {
+	var c []byte
+	if f.version >= 4 {
+		c = le.AppendUint32(c, 16)
+	}
+	c = le.AppendUint32(c, uint32(int32(len(ch.data))+ch.lenDiff))
+	c = le.AppendUint32(c, 0)
+	c = le.AppendUint16(c, uint16(ch.bitmap))
+	c = le.AppendUint16(c, uint16(ch.channel))
+	c = append(c, ch.data...)
+	c = append(c, make([]byte, ch.slack)...)
+	return f.block(channelBlock, 12, c)
 }
 
 func (f *testFile) bytes() []byte {

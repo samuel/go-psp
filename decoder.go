@@ -42,6 +42,9 @@ type decoder struct {
 	palette      color.Palette
 	configOnly   bool // skip channel data
 	tmpBuf       []byte
+
+	// Contents of the composite image bank, nil if there is none.
+	compositeBank []byte
 }
 
 type blockHeader struct {
@@ -101,13 +104,17 @@ func init() {
 // are rejected. A small file can still result in an image of that size, so use
 // DecodeConfig to check the dimensions of untrusted files.
 //
-// Visible raster layers are combined into one image. An UnsupportedError is
-// returned if other kinds of layers, such as vector layers, are visible.
+// Visible raster layers are combined into one image. If a layer is not
+// supported, such as a visible vector layer, the result is the composite image
+// that is embedded in the file, in which transparent areas may be white. An
+// UnsupportedError is returned if there is no lossless, full-size composite.
 func Decode(r io.Reader) (img image.Image, err error) {
 	defer catchErrors(&err)
 	d := newDecoder(r)
 	c := compositor{bounds: d.bounds(), wide: d.wide()}
-	d.decodeLayers(c.add)
+	if l := d.decodeLayers(c.add); l != nil {
+		c = compositor{bounds: d.bounds(), wide: d.wide(), first: l}
+	}
 	return c.image(), nil
 }
 
@@ -238,10 +245,13 @@ func (d *decoder) colorModel() color.Model {
 
 	var layers int
 	var last *rasterLayer
-	d.decodeLayers(func(l *rasterLayer) {
+	composite := d.decodeLayers(func(l *rasterLayer) {
 		layers++
 		last = l
 	})
+	if composite != nil {
+		layers, last = 1, composite
+	}
 	switch {
 	case layers != 1 || last.transparent || !last.isWholeImage(d.bounds()):
 		return composited
@@ -264,8 +274,21 @@ func (d *decoder) checkSize(width, height int64) {
 }
 
 // decodeLayers calls add for each visible raster layer that has pixels, from
-// bottom to top.
-func (d *decoder) decodeLayers(add func(*rasterLayer)) {
+// bottom to top. If a layer is not supported, it returns the embedded composite,
+// which replaces the layers added so far. Otherwise it returns nil.
+func (d *decoder) decodeLayers(add func(*rasterLayer)) *rasterLayer {
+	err := catchUnsupported(func() { d.decodeRasterLayers(add) })
+	if err == nil {
+		return nil
+	}
+	l := d.decodeEmbeddedComposite()
+	if l == nil {
+		d.error(err)
+	}
+	return l
+}
+
+func (d *decoder) decodeRasterLayers(add func(*rasterLayer)) {
 	var found bool
 	for !found {
 		if _, err := d.r.Peek(1); errors.Is(err, io.EOF) {
@@ -279,6 +302,9 @@ func (d *decoder) decodeLayers(add func(*rasterLayer)) {
 				if d.paletted() {
 					d.decodeColorBlock()
 				}
+			case compositeImageBankBlock:
+				// The layers that decide whether it is needed come later.
+				d.compositeBank = d.readBytes(int64(bh.dataLen))
 			case layerStartBlock:
 				found = d.decodeLayerBank(add)
 			}
@@ -365,10 +391,8 @@ func (d *decoder) decodeLayer(layer *layer) *rasterLayer {
 	}
 	d.checkRect(layer.rect, layer.savedRect)
 
-	// Image channels, indexed by channel type.
-	var channels [4][]byte
-	var transMask, userMaskData []byte
-	var found bool
+	var b bitmap
+	var userMaskData []byte
 	for d.pos < d.end {
 		d.readBlock(func(bh *blockHeader) {
 			if bh.id != channelBlock {
@@ -377,20 +401,9 @@ func (d *decoder) decodeLayer(layer *layer) *rasterLayer {
 			ch := d.readChannelInfo(bh)
 			switch ch.bitmapType {
 			case dibImage:
-				first, last := d.imageChannels()
-				if ch.channelType < first || ch.channelType > last {
-					d.error(FormatError(fmt.Sprintf("unexpected channel type %s", ch.channelType)))
-				}
-				if channels[ch.channelType] != nil {
-					d.error(FormatError(fmt.Sprintf("duplicate channel %s", ch.channelType)))
-				}
-				channels[ch.channelType] = d.readChannelData(int64(ch.compressedLen), d.channelSize(layer.savedRect))
-				found = true
+				d.readImageChannel(&b, ch, layer.savedRect)
 			case dibTransMask:
-				if transMask != nil {
-					d.error(FormatError("duplicate transparency mask"))
-				}
-				transMask = d.readMask(int64(ch.compressedLen), layer.savedRect)
+				d.readTransMask(&b, ch, layer.savedRect)
 			case dibUserMask:
 				if layer.maskDisabled {
 					return
@@ -403,23 +416,14 @@ func (d *decoder) decodeLayer(layer *layer) *rasterLayer {
 			}
 		})
 	}
-	if !found {
+	if !b.found {
 		return nil
 	}
-	first, last := d.imageChannels()
-	for ct := first; ct <= last; ct++ {
-		if channels[ct] == nil {
-			d.error(FormatError(fmt.Sprintf("missing channel %s", ct)))
-		}
-	}
-
-	if d.paletted() && d.palette == nil {
-		d.error(FormatError("missing palette"))
-	}
+	d.checkBitmap(&b)
 
 	l := &rasterLayer{
 		rect:        d.canvasRect(layer.rect, layer.savedRect),
-		transparent: transMask != nil,
+		transparent: b.transMask != nil,
 		opacity:     layer.opacity,
 		blend:       layer.blendMode,
 	}
@@ -435,10 +439,7 @@ func (d *decoder) decodeLayer(layer *layer) *rasterLayer {
 		}
 	}
 	if !d.configOnly {
-		l.img = d.newImage(l.rect, &channels)
-		if transMask != nil {
-			l.img = toNRGBA(l.img, transMask)
-		}
+		l.img = d.bitmapImage(l.rect, &b)
 	}
 	return l
 }
@@ -555,9 +556,7 @@ func (d *decoder) skipLayerExtensions() {
 	for d.atBlock() {
 		d.readBlock(func(*blockHeader) {})
 	}
-	// A chunk with the bitmap and channel counts.
-	start := d.pos
-	d.skipTo(start + int64(d.readUint32()))
+	d.skipChunk() // bitmap and channel counts
 }
 
 type channelInfo struct {
@@ -603,13 +602,7 @@ func (d *decoder) readChannelData(compressedLen int64, sizes ...int64) []byte {
 		if !slices.Contains(sizes, compressedLen) {
 			d.error(FormatError("wrong amount of channel data"))
 		}
-		var buf bytes.Buffer
-		n, err := io.CopyN(&buf, d.r, compressedLen)
-		d.pos += n
-		if err != nil {
-			d.error(err)
-		}
-		data = buf.Bytes()
+		data = d.readBytes(compressedLen)
 	}
 	if !slices.Contains(sizes, int64(len(data))) {
 		d.error(FormatError("wrong amount of channel data"))
@@ -841,6 +834,19 @@ func (d *decoder) read(b []byte) {
 	if err != nil {
 		d.error(err)
 	}
+}
+
+// readBytes reads n bytes into a buffer that grows with the data, so that a small
+// file can not cause a large allocation.
+func (d *decoder) readBytes(n int64) []byte {
+	d.checkRemaining(n)
+	var buf bytes.Buffer
+	n, err := io.CopyN(&buf, d.r, n)
+	d.pos += n
+	if err != nil {
+		d.error(err)
+	}
+	return buf.Bytes()
 }
 
 // readRect reads a rectangle without validating it. The result may not be well
