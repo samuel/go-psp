@@ -100,7 +100,7 @@ func TestExternal(t *testing.T) {
 			compareComposite(t, data, img.(*image.NRGBA), nil)
 
 			d := newDecoder(bytes.NewReader(data))
-			err = catchUnsupported(func() { d.decodeRasterLayers(func(*rasterLayer) {}) })
+			err = catchUnsupported(func() { d.combineLayers(&compositor{bounds: d.bounds()}) })
 			if layers := err == nil; layers != tt.layers {
 				t.Errorf("decoded from the layers = %v, want %v", layers, tt.layers)
 			}

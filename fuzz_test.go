@@ -41,6 +41,14 @@ func FuzzDecode(f *testing.F) {
 		transparent.block(extendedDataBlock, 0, extendedField(xDataTrnsIndex, 2, 0)),
 		transparent.colorBlock(), transparent.layerBank()))
 
+	groups := newTestFile(8)
+	groups.testLayer = newTestLayer(0, 0, 2, 2, gray(0, 1, 2, 3))
+	groups.more = []testLayer{
+		newTestGroup(2), newTestLayer(0, 0, 2, 1, gray(1, 2)),
+		newTestGroup(2), newTestLayer(1, 1, 1, 1, gray(3)), newTestMaskLayer(0, 0, 2, 2, 0, 50, 100, 255),
+	}
+	f.Add(groups.bytes())
+
 	f.Fuzz(func(t *testing.T, data []byte) {
 		cfg, err := DecodeConfig(bytes.NewReader(data))
 		if err != nil {

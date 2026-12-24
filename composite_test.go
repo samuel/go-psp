@@ -158,10 +158,6 @@ func TestDecodeLayers(t *testing.T) {
 		{"hidden vector", []testLayer{pixel(0, 0, 3, 255), {typ: layerVector, hidden: true}}, []byte{3, 255, 0, 0}},
 		{"visible vector", []testLayer{pixel(0, 0, 3, 255), {typ: layerVector}}, nil},
 		{"visible adjustment", []testLayer{pixel(0, 0, 3, 255), {typ: layerAdjustment}}, nil},
-		{"visible mask layer", []testLayer{pixel(0, 0, 3, 255), {typ: layerMask}}, nil},
-		{"hidden mask layer", []testLayer{pixel(0, 0, 3, 255), {typ: layerMask, hidden: true}}, []byte{3, 255, 0, 0}},
-		{"visible group", []testLayer{pixel(0, 0, 3, 255), {typ: layerGroup}}, nil},
-		{"hidden group", []testLayer{pixel(0, 0, 3, 255), {typ: layerGroup, hidden: true}}, nil},
 		{"hidden unknown layer", []testLayer{pixel(0, 0, 3, 255), {typ: 7, hidden: true}}, nil},
 		{"unknown blend mode", []testLayer{with(pixel(0, 0, 3, 255), func(l *testLayer) { l.blend = 21 })}, nil},
 	}

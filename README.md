@@ -22,6 +22,7 @@ Supported files:
 - 1-bit and 8-bit paletted, 8-bit and 16-bit grayscale, 24-bit and 48-bit color
 - Uncompressed, RLE and LZ77 compression
 - Raster layers with offsets, opacity, transparency masks, user masks and blend modes
+- Layer groups and mask layers
 
 Visible layers are combined into one image. A file with one opaque layer that covers the canvas keeps
 its native type, such as `*image.Paletted`. The transparent color of a paletted image, if it has one, has
@@ -29,9 +30,8 @@ an alpha of 0 in the palette. Other files decode to `*image.NRGBA`, or `*image.N
 if they have 16 bits per component.
 
 Files with layers that are not supported decode to the composite image that Paint Shop Pro embeds in the
-file, if it has the size and bit depth of the image. The layers that need it are layer groups, unknown
-layer types, visible vector, adjustment or mask layers, and layers with a user mask that does not cover
-them. A lossless composite is preferred, but files from Paint Shop Pro 7 often have only a JPEG one. The
+file, if it has the size and bit depth of the image. The layers that need it are unknown layer types,
+visible vector or adjustment layers, and layers with a user mask that does not cover them. A lossless composite is preferred, but files from Paint Shop Pro 7 often have only a JPEG one. The
 composite may not store transparency, in which case transparent areas are white. Without a usable
 composite these files return an error.
 
@@ -40,6 +40,8 @@ Limitations:
 - 4-bit images return an error.
 - Blend modes use the W3C formulas. Soft light differs from Paint Shop Pro by up to 13 of 255 levels
   in the one sample available. The hue, saturation, color and luminosity modes are approximations.
+- The layers in a group are combined with each other before the group is blended with the layers below
+  it. This may differ from Paint Shop Pro if a layer in a group has a blend mode other than normal.
 - Dissolve is treated as normal, and blend ranges are ignored.
 - Images and layers are limited to 65536 pixels on a side and 2^28 pixels in total.
 

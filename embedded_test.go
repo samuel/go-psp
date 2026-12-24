@@ -303,6 +303,8 @@ func TestDecodeCompositeUse(t *testing.T) {
 	smallMask.savedMask = smallMask.mask
 	unknownBlend := raster
 	unknownBlend.blend = 21
+	hiddenGroup := newTestGroup(1)
+	hiddenGroup.hidden = true
 
 	fromLayers, fromComposite := []byte{1, 2}, []byte{8, 9}
 	tests := []struct {
@@ -314,9 +316,10 @@ func TestDecodeCompositeUse(t *testing.T) {
 		{"hidden vector", []testLayer{raster, {typ: layerVector, hidden: true}}, fromLayers},
 		{"vector", []testLayer{raster, {typ: layerVector}}, fromComposite},
 		{"adjustment after two layers", []testLayer{raster, raster, {typ: layerAdjustment}}, fromComposite},
-		{"mask layer", []testLayer{raster, {typ: layerMask}}, fromComposite},
 		{"hidden mask layer", []testLayer{raster, {typ: layerMask, hidden: true}}, fromLayers},
-		{"hidden group", []testLayer{{typ: layerGroup, hidden: true}, raster}, fromComposite},
+		{"hidden group with vector", []testLayer{raster, hiddenGroup, {typ: layerVector}}, fromLayers},
+		{"vector in group", []testLayer{newTestGroup(2), raster, {typ: layerVector}}, fromComposite},
+		{"incomplete group", []testLayer{newTestGroup(2), raster}, fromComposite},
 		{"hidden unknown layer", []testLayer{raster, {typ: 7, hidden: true}}, fromComposite},
 		{"unknown blend mode", []testLayer{raster, unknownBlend}, fromComposite},
 		{"small user mask", []testLayer{smallMask}, fromComposite},

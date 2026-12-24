@@ -39,6 +39,7 @@ type testLayer struct {
 	mask, savedMask [4]int32
 	maskDisabled    byte
 	invertMask      byte
+	extension       []byte // blocks after the attributes, since version 4
 	channels        []testChannel
 }
 
@@ -153,6 +154,7 @@ func (f *testFile) layerBlock(tl *testLayer) []byte {
 		l = le.AppendUint16(l, uint16(len(tl.name)))
 		l = append(l, tl.name...)
 		l = append(l, attrs...)
+		l = append(l, tl.extension...)
 		l = le.AppendUint32(l, 8)
 	} else {
 		l = append(make([]byte, 256), attrs...)

@@ -106,19 +106,15 @@ func init() {
 // are rejected. A small file can still result in an image of that size, so use
 // DecodeConfig to check the dimensions of untrusted files.
 //
-// Visible raster layers are combined into one image. If a layer is not
-// supported, such as a visible vector layer, the result is the composite image
-// that is embedded in the file. Transparent areas may be white in it, and it may
+// Visible raster layers, layer groups and mask layers are combined into one
+// image. If a layer is not supported, such as a visible vector layer, the result
+// is the composite image that is embedded in the file. Transparent areas may be white in it, and it may
 // have JPEG artifacts. An UnsupportedError is returned if there is no full-size
 // composite.
 func Decode(r io.Reader) (img image.Image, err error) {
 	defer catchErrors(&err)
 	d := newDecoder(r)
-	c := compositor{bounds: d.bounds(), wide: d.wide()}
-	if l := d.decodeLayers(c.add); l != nil {
-		c = compositor{bounds: d.bounds(), wide: d.wide(), first: l}
-	}
-	return c.image(), nil
+	return d.decodeLayers().image(), nil
 }
 
 // DecodeConfig returns the color model and dimensions of a PSP image
@@ -247,17 +243,9 @@ func (d *decoder) colorModel() color.Model {
 		return composited
 	}
 
-	var layers int
-	var last *rasterLayer
-	composite := d.decodeLayers(func(l *rasterLayer) {
-		layers++
-		last = l
-	})
-	if composite != nil {
-		layers, last = 1, composite
-	}
+	l := d.decodeLayers().wholeImage()
 	switch {
-	case layers != 1 || last.transparent || !last.isWholeImage(d.bounds()):
+	case l == nil || l.transparent:
 		return composited
 	case d.paletted():
 		return d.palette
@@ -277,22 +265,23 @@ func (d *decoder) checkSize(width, height int64) {
 	}
 }
 
-// decodeLayers calls add for each visible raster layer that has pixels, from
-// bottom to top. If a layer is not supported, it returns the embedded composite,
-// which replaces the layers added so far. Otherwise it returns nil.
-func (d *decoder) decodeLayers(add func(*rasterLayer)) *rasterLayer {
-	err := catchUnsupported(func() { d.decodeRasterLayers(add) })
+// decodeLayers combines the visible layers. If one is not supported, the result
+// is the embedded composite.
+func (d *decoder) decodeLayers() *compositor {
+	c := &compositor{bounds: d.bounds(), wide: d.wide()}
+	err := catchUnsupported(func() { d.combineLayers(c) })
 	if err == nil {
-		return nil
+		return c
 	}
 	l := d.decodeEmbeddedComposite()
 	if l == nil {
 		d.error(err)
 	}
-	return l
+	return &compositor{bounds: d.bounds(), wide: d.wide(), first: l}
 }
 
-func (d *decoder) decodeRasterLayers(add func(*rasterLayer)) {
+// combineLayers adds the visible layers to c, from bottom to top.
+func (d *decoder) combineLayers(c *compositor) {
 	var found bool
 	for !found {
 		if _, err := d.r.Peek(1); errors.Is(err, io.EOF) {
@@ -315,7 +304,7 @@ func (d *decoder) decodeRasterLayers(add func(*rasterLayer)) {
 				d.compositeBank = d.readBytes(int64(bh.dataLen))
 			case layerStartBlock:
 				d.applyTransparentIndex()
-				found = d.decodeLayerBank(add)
+				found = d.decodeLayerBank(c)
 			}
 		})
 	}
@@ -383,57 +372,75 @@ func (d *decoder) applyTransparentIndex() {
 }
 
 // decodeLayerBank reports whether any layer has pixels, including hidden ones.
-func (d *decoder) decodeLayerBank(add func(*rasterLayer)) bool {
+func (d *decoder) decodeLayerBank(c *compositor) bool {
 	var found bool
+	levels := layerStack{{comp: c}}
 	for d.pos < d.end {
 		d.readBlock(func(bh *blockHeader) {
 			if bh.id != layerBlock {
 				return
 			}
 			layer := d.readLayerInfo(bh)
-			if !d.checkLayerType(&layer) || emptyRect(layer.savedRect) {
-				return
-			}
-			if !layer.visible {
-				found = true
-				return
-			}
-			d.skipLayerExtensions()
-			if l := d.decodeLayer(&layer); l != nil {
-				add(l)
+			levels.top().remaining-- // has no meaning in the main level
+			if d.decodeAnyLayer(&levels, &layer) {
 				found = true
 			}
+			levels.closeGroups()
 		})
+	}
+	if len(levels) > 1 {
+		d.error(UnsupportedError("layer group with missing layers"))
 	}
 	return found
 }
 
-// checkLayerType reports whether a layer has pixels to draw. Layers that would
-// change the image in a way that is not supported cause an error.
-func (d *decoder) checkLayerType(l *layer) bool {
-	switch l.layerType {
+// decodeAnyLayer adds a layer of any type to the level it is in. It reports
+// whether the layer has pixels, even if it is hidden.
+func (d *decoder) decodeAnyLayer(levels *layerStack, layer *layer) bool {
+	level := levels.top()
+	visible := layer.visible && !level.hidden
+	switch layer.layerType {
 	case layerRaster, layerFloatingRasterSelection:
-		return true
-	case layerVector, layerAdjustment, layerMask:
-		if !l.visible {
+		if emptyRect(layer.savedRect) {
+			return false
+		}
+		if !visible {
+			return true
+		}
+		d.skipLayerExtensions()
+		l := d.decodeLayer(layer)
+		if l != nil {
+			level.comp.add(l)
+		}
+		return l != nil
+	case layerGroup:
+		d.openGroup(levels, layer)
+		return false
+	case layerMask:
+		if visible {
+			if m := d.decodeMaskLayer(layer); m != nil {
+				level.comp.applyMask(m, layer.opacity)
+			}
+		}
+		return false
+	case layerVector, layerAdjustment:
+		if !visible {
 			return false
 		}
 	}
-	// Groups affect the layers in them even when hidden, and unknown types may too.
-	d.error(UnsupportedError(fmt.Sprintf("unsupported layer type %s", l.layerType)))
+	// Unknown types may affect other layers even when hidden.
+	d.error(UnsupportedError(fmt.Sprintf("unsupported layer type %s", layer.layerType)))
 	return false
 }
 
 // decodeLayer decodes the channels of a visible raster layer. It returns nil if
 // the layer has no pixels.
 func (d *decoder) decodeLayer(layer *layer) *rasterLayer {
-	if blendFuncs[layer.blendMode] == nil {
-		d.error(UnsupportedError(fmt.Sprintf("unsupported blend mode %s", layer.blendMode)))
-	}
+	d.checkBlendMode(layer.blendMode)
 	d.checkRect(layer.rect, layer.savedRect)
 
 	var b bitmap
-	var userMaskData []byte
+	mask := userMask{invert: layer.invertMaskOnBlend}
 	for d.pos < d.end {
 		d.readBlock(func(bh *blockHeader) {
 			if bh.id != channelBlock {
@@ -446,14 +453,9 @@ func (d *decoder) decodeLayer(layer *layer) *rasterLayer {
 			case dibTransMask:
 				d.readTransMask(&b, ch, layer.savedRect)
 			case dibUserMask:
-				if layer.maskDisabled {
-					return
+				if !layer.maskDisabled {
+					d.readUserMask(&mask, ch, layer)
 				}
-				if userMaskData != nil {
-					d.error(FormatError("duplicate user mask"))
-				}
-				d.checkRect(layer.maskRectangle, layer.savedMaskRectangle)
-				userMaskData = d.readMask(int64(ch.compressedLen), layer.savedMaskRectangle)
 			}
 		})
 	}
@@ -468,12 +470,8 @@ func (d *decoder) decodeLayer(layer *layer) *rasterLayer {
 		opacity:     layer.opacity,
 		blend:       layer.blendMode,
 	}
-	if userMaskData != nil {
-		l.mask = &userMask{
-			data:   userMaskData,
-			rect:   d.canvasRect(layer.maskRectangle, layer.savedMaskRectangle),
-			invert: layer.invertMaskOnBlend,
-		}
+	if mask.data != nil {
+		l.mask = &mask
 		// The value of a mask outside its rectangle is not documented.
 		if visible := l.rect.Intersect(d.bounds()); !visible.In(l.mask.rect) {
 			d.error(UnsupportedError("user mask smaller than its layer"))
