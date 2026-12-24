@@ -39,6 +39,8 @@ type decoder struct {
 	height       int
 	comp         compression
 	bitDepth     uint16
+	resolution   float64
+	unit         ResolutionUnit
 	grayscale    bool
 	palette      color.Palette
 	transparent  int  // palette index of the transparent color, -1 if there is none
@@ -56,11 +58,12 @@ type blockHeader struct {
 }
 
 type layer struct {
-	layerType          layerType
+	name               string
+	typ                LayerType
 	rect               image.Rectangle
 	savedRect          image.Rectangle
 	opacity            byte
-	blendMode          blendMode
+	blend              BlendMode
 	visible            bool
 	maskRectangle      image.Rectangle
 	savedMaskRectangle image.Rectangle
@@ -150,7 +153,16 @@ func catchErrors(err *error) {
 	*err = e
 }
 
+// newDecoder reads the header of an image and checks that its pixels can be
+// decoded.
 func newDecoder(r io.Reader) *decoder {
+	d := newHeaderDecoder(r)
+	d.checkFormat()
+	return d
+}
+
+// newHeaderDecoder reads the header of an image.
+func newHeaderDecoder(r io.Reader) *decoder {
 	d := &decoder{
 		r:           bufio.NewReader(r),
 		end:         math.MaxInt64,
@@ -196,7 +208,8 @@ func (d *decoder) readImageBlock(bh *blockHeader) {
 	d.read(buf)
 	d.width = int(int32(binary.LittleEndian.Uint32(buf[0:4])))
 	d.height = int(int32(binary.LittleEndian.Uint32(buf[4:8])))
-	// buf[8:17] is the resolution
+	d.resolution = math.Float64frombits(binary.LittleEndian.Uint64(buf[8:16]))
+	d.unit = ResolutionUnit(buf[16])
 	d.comp = compression(binary.LittleEndian.Uint16(buf[17:19]))
 	d.bitDepth = binary.LittleEndian.Uint16(buf[19:21])
 	planeCount := binary.LittleEndian.Uint16(buf[21:23])
@@ -208,6 +221,10 @@ func (d *decoder) readImageBlock(bh *blockHeader) {
 	if planeCount != 1 {
 		d.error(FormatError(fmt.Sprintf("invalid plane count %d", planeCount)))
 	}
+}
+
+// checkFormat verifies that the compression and the pixel format are supported.
+func (d *decoder) checkFormat() {
 	switch d.comp {
 	case compressionNone, compressionRLE, compressionLZ77:
 	default:
@@ -284,10 +301,8 @@ func (d *decoder) decodeLayers() *compositor {
 func (d *decoder) combineLayers(c *compositor) {
 	var found bool
 	for !found {
-		if _, err := d.r.Peek(1); errors.Is(err, io.EOF) {
+		if d.atEOF() {
 			d.error(FormatError("no image data"))
-		} else if err != nil {
-			d.error(err)
 		}
 		d.readBlock(func(bh *blockHeader) {
 			switch bh.id {
@@ -339,23 +354,30 @@ func (d *decoder) decodeColorBlock() {
 	}
 }
 
-// decodeExtendedData reads the transparency index. The rest of the block is
-// ignored if it is malformed, since it has only metadata.
+// decodeExtendedData reads the transparency index.
 func (d *decoder) decodeExtendedData() {
+	d.readFields(func(id uint16, dataLen int64) {
+		if extendedDataID(id) == xDataTrnsIndex && dataLen >= 2 {
+			d.transparent = int(d.readUint16())
+		}
+	})
+}
+
+// readFields calls fn for each field in the rest of the block. It stops at a field
+// that is malformed, since fields have only metadata.
+func (d *decoder) readFields(fn func(id uint16, dataLen int64)) {
 	const headerLen = 10
 	for d.end-d.pos >= headerLen {
 		d.read(d.tmpBuf[:headerLen])
 		if !bytes.Equal(d.tmpBuf[:4], fieldMagic) {
 			return
 		}
-		id := extendedDataID(binary.LittleEndian.Uint16(d.tmpBuf[4:6]))
+		id := binary.LittleEndian.Uint16(d.tmpBuf[4:6])
 		end := d.pos + int64(binary.LittleEndian.Uint32(d.tmpBuf[6:10]))
 		if end > d.end {
 			return
 		}
-		if id == xDataTrnsIndex && end-d.pos >= 2 {
-			d.transparent = int(d.readUint16())
-		}
+		fn(id, end-d.pos)
 		d.skipTo(end)
 	}
 }
@@ -399,8 +421,8 @@ func (d *decoder) decodeLayerBank(c *compositor) bool {
 func (d *decoder) decodeAnyLayer(levels *layerStack, layer *layer) bool {
 	level := levels.top()
 	visible := layer.visible && !level.hidden
-	switch layer.layerType {
-	case layerRaster, layerFloatingRasterSelection:
+	switch layer.typ {
+	case LayerRaster, LayerFloatingRasterSelection:
 		if emptyRect(layer.savedRect) {
 			return false
 		}
@@ -413,30 +435,30 @@ func (d *decoder) decodeAnyLayer(levels *layerStack, layer *layer) bool {
 			level.comp.add(l)
 		}
 		return l != nil
-	case layerGroup:
+	case LayerGroup:
 		d.openGroup(levels, layer)
 		return false
-	case layerMask:
+	case LayerMask:
 		if visible {
 			if m := d.decodeMaskLayer(layer); m != nil {
 				level.comp.applyMask(m, layer.opacity)
 			}
 		}
 		return false
-	case layerVector, layerAdjustment:
+	case LayerVector, LayerAdjustment:
 		if !visible {
 			return false
 		}
 	}
 	// Unknown types may affect other layers even when hidden.
-	d.error(UnsupportedError(fmt.Sprintf("unsupported layer type %s", layer.layerType)))
+	d.error(UnsupportedError(fmt.Sprintf("unsupported layer type %s", layer.typ)))
 	return false
 }
 
 // decodeLayer decodes the channels of a visible raster layer. It returns nil if
 // the layer has no pixels.
 func (d *decoder) decodeLayer(layer *layer) *rasterLayer {
-	d.checkBlendMode(layer.blendMode)
+	d.checkBlendMode(layer.blend)
 	d.checkRect(layer.rect, layer.savedRect)
 
 	var b bitmap
@@ -468,7 +490,7 @@ func (d *decoder) decodeLayer(layer *layer) *rasterLayer {
 		rect:        d.canvasRect(layer.rect, layer.savedRect),
 		transparent: b.transMask != nil,
 		opacity:     layer.opacity,
-		blend:       layer.blendMode,
+		blend:       layer.blend,
 	}
 	if mask.data != nil {
 		l.mask = &mask
@@ -551,27 +573,27 @@ func (d *decoder) readLayerInfo(bh *blockHeader) layer {
 	var infoLen int64
 	if d.versionMajor >= 4 {
 		infoLen = int64(d.readUint32())
-		d.skip(int64(d.readUint16())) // name
+		layer.name = d.readString(int64(d.readUint16()))
 	} else {
 		// The bitmap and channel counts are the last 4 bytes of the info.
 		infoLen = int64(bh.initLen) - 4
-		d.skip(256) // name
+		layer.name = d.readString(256)
 	}
-	layer.layerType = layerType(d.readByte())
+	layer.typ = LayerType(d.readByte())
 	if d.versionMajor < 4 {
-		switch layer.layerType {
+		switch layer.typ {
 		case layerNormalV3:
-			layer.layerType = layerRaster
+			layer.typ = LayerRaster
 		case layerFloatingSelectionV3:
-			layer.layerType = layerFloatingRasterSelection
+			layer.typ = LayerFloatingRasterSelection
 		default:
-			d.error(UnsupportedError(fmt.Sprintf("unsupported layer type %d", byte(layer.layerType))))
+			d.error(UnsupportedError(fmt.Sprintf("unsupported layer type %d", byte(layer.typ))))
 		}
 	}
 	layer.rect = d.readRect()
 	layer.savedRect = d.readRect()
 	layer.opacity = d.readByte()
-	layer.blendMode = blendMode(d.readByte())
+	layer.blend = BlendMode(d.readByte())
 	layer.visible = d.readByte() != 0
 	d.skip(2) // transparency protected, link group
 	layer.maskRectangle = d.readRect()
@@ -834,6 +856,15 @@ func (d *decoder) readBlock(fn func(bh *blockHeader)) {
 	d.end = parentEnd
 }
 
+// atEOF reports whether the end of the input is reached.
+func (d *decoder) atEOF() bool {
+	_, err := d.r.Peek(1)
+	if err != nil && !errors.Is(err, io.EOF) {
+		d.error(err)
+	}
+	return err != nil
+}
+
 // atBlock reports whether the next bytes in the current block start a block.
 func (d *decoder) atBlock() bool {
 	if d.end-d.pos < int64(len(blockMagic)) {
@@ -891,6 +922,13 @@ func (d *decoder) readBytes(n int64) []byte {
 		d.error(err)
 	}
 	return buf.Bytes()
+}
+
+// readString reads n bytes of text, which end at the first zero byte if there is
+// one.
+func (d *decoder) readString(n int64) string {
+	b, _, _ := bytes.Cut(d.readBytes(n), []byte{0})
+	return string(b)
 }
 
 // readRect reads a rectangle without validating it. The result may not be well

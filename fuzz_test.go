@@ -50,6 +50,9 @@ func FuzzDecode(f *testing.F) {
 	f.Add(groups.bytes())
 
 	f.Fuzz(func(t *testing.T, data []byte) {
+		if _, err := DecodeMetadata(bytes.NewReader(data)); errors.As(err, new(internalError)) {
+			t.Fatal(err)
+		}
 		cfg, err := DecodeConfig(bytes.NewReader(data))
 		if err != nil {
 			if errors.As(err, new(internalError)) {

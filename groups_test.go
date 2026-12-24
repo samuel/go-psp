@@ -13,7 +13,7 @@ func newTestGroup(count uint32) testLayer {
 	b := le.AppendUint32(nil, 9)
 	b = le.AppendUint32(b, count)
 	b = append(b, 0) // linked
-	return testLayer{typ: layerGroup, opacity: 255, extension: f.block(groupExtensionBlock, 0, b)}
+	return testLayer{typ: LayerGroup, opacity: 255, extension: f.block(groupExtensionBlock, 0, b)}
 }
 
 func newTestMaskLayer(x, y, width, height int32, data ...byte) testLayer {
@@ -21,7 +21,7 @@ func newTestMaskLayer(x, y, width, height int32, data ...byte) testLayer {
 	b := le.AppendUint32(nil, 9)
 	b = append(b, 255, 0, 0, 0, 50) // overlay color and opacity, only used for display
 	return testLayer{
-		typ: layerMask, opacity: 255,
+		typ: LayerMask, opacity: 255,
 		mask: [4]int32{x, y, x + width, y + height}, savedMask: [4]int32{0, 0, width, height},
 		extension: f.block(maskExtensionBlock, 0, b),
 		channels:  []testChannel{{bitmap: dibUserMask, data: data}},
@@ -34,7 +34,7 @@ func TestDecodeGroupsAndMasks(t *testing.T) {
 	left := func(v byte) testLayer { return newTestLayer(0, 0, 1, 1, gray(v)) }
 	right := func(v byte) testLayer { return newTestLayer(1, 0, 1, 1, gray(v)) }
 	opacity := func(l testLayer, v byte) testLayer { l.opacity = v; return l }
-	blend := func(l testLayer, mode blendMode) testLayer { l.blend = mode; return l }
+	blend := func(l testLayer, mode BlendMode) testLayer { l.blend = mode; return l }
 	hidden := func(l testLayer) testLayer { l.hidden = true; return l }
 	disabled := func(l testLayer) testLayer { l.maskDisabled = 1; return l }
 	inverted := func(l testLayer) testLayer { l.invertMask = 1; return l }
@@ -58,10 +58,10 @@ func TestDecodeGroupsAndMasks(t *testing.T) {
 		{"nested group counts as one layer", []testLayer{opacity(group(2), 0), group(2), left(10), left(20), left(30), right(40)}, []byte{0, 0, 40, 255}, ""},
 		{"groups that end together", []testLayer{opacity(group(1), 0), group(1), group(1), left(10), right(40)}, []byte{0, 0, 40, 255}, ""},
 		{"empty group", []testLayer{opacity(group(0), 0), full(10, 20)}, []byte{10, 255, 20, 255}, ""},
-		{"group without pixels", []testLayer{full(10, 20), group(1), {typ: layerRaster}}, []byte{10, 255, 20, 255}, ""},
+		{"group without pixels", []testLayer{full(10, 20), group(1), {typ: LayerRaster}}, []byte{10, 255, 20, 255}, ""},
 		{"group outside canvas", []testLayer{full(10, 20), group(1), newTestLayer(9, 9, 1, 1, gray(1))}, []byte{10, 255, 20, 255}, ""},
-		{"blend mode of group", []testLayer{full(100, 200), blend(group(2), blendDifference), left(30), left(40)}, []byte{60, 255, 200, 255}, ""},
-		{"blend mode in group", []testLayer{full(100, 200), group(2), full(50, 50), blend(left(30), blendDifference)}, []byte{20, 255, 50, 255}, ""},
+		{"blend mode of group", []testLayer{full(100, 200), blend(group(2), BlendDifference), left(30), left(40)}, []byte{60, 255, 200, 255}, ""},
+		{"blend mode in group", []testLayer{full(100, 200), group(2), full(50, 50), blend(left(30), BlendDifference)}, []byte{20, 255, 50, 255}, ""},
 		{"group grows left", []testLayer{group(2), right(10), left(20)}, []byte{20, 255, 10, 255}, ""},
 
 		{"mask", []testLayer{full(10, 20), mask(0, 0, 2, 1, 7, 200)}, []byte{10, 7, 20, 200}, ""},
@@ -69,7 +69,7 @@ func TestDecodeGroupsAndMasks(t *testing.T) {
 		{"layer above mask", []testLayer{full(10, 20), mask(0, 0, 2, 1, 0, 0), right(30)}, []byte{10, 0, 30, 255}, ""},
 		{"hidden outside mask", []testLayer{full(10, 20), mask(1, 0, 1, 1, 200)}, []byte{10, 0, 20, 200}, ""},
 		{"mask larger than canvas", []testLayer{full(10, 20), mask(-1, -1, 3, 2, 1, 2, 3, 4, 5, 6)}, []byte{10, 5, 20, 6}, ""},
-		{"empty mask", []testLayer{full(10, 20), {typ: layerMask, opacity: 255}}, []byte{10, 0, 20, 0}, ""},
+		{"empty mask", []testLayer{full(10, 20), {typ: LayerMask, opacity: 255}}, []byte{10, 0, 20, 0}, ""},
 		{"mask opacity", []testLayer{full(10, 20), opacity(mask(0, 0, 1, 1, 0), 51)}, []byte{10, 204, 20, 204}, ""},
 		{"two masks", []testLayer{full(10, 20), mask(0, 0, 2, 1, 51, 255), mask(0, 0, 2, 1, 102, 255)}, []byte{10, 20, 20, 255}, ""},
 		{"hidden mask", []testLayer{full(10, 20), hidden(mask(0, 0, 2, 1, 0, 0)), left(30)}, []byte{30, 255, 20, 255}, ""},
@@ -82,7 +82,7 @@ func TestDecodeGroupsAndMasks(t *testing.T) {
 		{"mask over group", []testLayer{group(1), full(30, 40), mask(0, 0, 2, 1, 9, 255)}, []byte{30, 9, 40, 255}, ""},
 
 		{"missing layers", []testLayer{group(2), full(10, 20)}, nil, unsupported},
-		{"missing layer count", []testLayer{{typ: layerGroup}, full(10, 20)}, nil, "missing layer count of group"},
+		{"missing layer count", []testLayer{{typ: LayerGroup}, full(10, 20)}, nil, "missing layer count of group"},
 		{"unknown blend mode of group", []testLayer{blend(group(1), 21), full(10, 20)}, nil, "unsupported blend mode"},
 		{"short mask", []testLayer{full(10, 20), mask(0, 0, 2, 1, 7)}, nil, "wrong amount of channel data"},
 		{"missing mask", []testLayer{full(10, 20), func() testLayer { l := mask(0, 0, 2, 1); l.channels = nil; return l }()}, nil, "missing mask of mask layer"},

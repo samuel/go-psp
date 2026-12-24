@@ -16,6 +16,10 @@ img, format, err := image.Decode(r) // format is "psp"
 Or call `psp.Decode` and `psp.DecodeConfig` directly. A small file can declare a very large canvas, so
 check the dimensions of untrusted files with `DecodeConfig` before decoding them.
 
+`psp.DecodeMetadata` returns the resolution, the title, artist, dates and other creator data, and the
+layers with their names, positions, opacity, blend modes and groups. It does not decode pixels, so it also
+works for files with a bit depth that is not supported.
+
 Supported files:
 
 - Major version 3 and later

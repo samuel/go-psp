@@ -140,15 +140,27 @@ func (ct channelType) String() string {
 	return fmt.Sprintf("channelType(%d)", ct)
 }
 
-// Possible metrics used to measure resolution. (PSP_METRIC)
-type metric byte //nolint:unused // documents the format
+// A ResolutionUnit is the unit of length of a resolution.
+type ResolutionUnit byte
 
-//nolint:unused // documents the format
+// The units of length (PSP_METRIC).
 const (
-	metricUndefined metric = iota
-	metricInch
-	metricCentimeters
+	UnitUndefined ResolutionUnit = iota
+	UnitInch
+	UnitCentimeter
 )
+
+func (u ResolutionUnit) String() string {
+	switch u {
+	case UnitUndefined:
+		return "undefined"
+	case UnitInch:
+		return "inch"
+	case UnitCentimeter:
+		return "centimeter"
+	}
+	return fmt.Sprintf("ResolutionUnit(%d)", byte(u))
+}
 
 // Possible types of compression (PSPCompression)
 type compression uint16
@@ -201,9 +213,8 @@ const (
 )
 
 // Creator field types (PSPCreatorFieldID)
-type creatorFieldID uint16 //nolint:unused // documents the format
+type creatorFieldID uint16
 
-//nolint:unused // documents the format
 const (
 	crtrFldTitle   creatorFieldID = iota // Image document title field
 	crtrFldCrtDate                       // Creation date field
@@ -215,113 +226,127 @@ const (
 	crtrFldAppVer                        // Creating app version field
 )
 
-// Creator application identifiers (PSPCreatorAppID)
-type creatorAppID uint16 //nolint:unused // documents the format
+// A CreatorApp identifies the application that created an image.
+type CreatorApp uint32
 
-//nolint:unused // documents the format
+// The known applications (PSPCreatorAppID).
 const (
-	creatorAppUnknown      creatorAppID = iota // Creator application unknown
-	creatorAppPaintShopPro                     // Creator is Paint Shop Pro
+	AppUnknown CreatorApp = iota
+	AppPaintShopPro
 )
 
-// Layer types (PSPLayerTypePSP6), used since major version 4
-type layerType byte
+func (a CreatorApp) String() string {
+	switch a {
+	case AppUnknown:
+		return "unknown"
+	case AppPaintShopPro:
+		return "Paint Shop Pro"
+	}
+	return fmt.Sprintf("CreatorApp(%d)", uint32(a))
+}
 
+// A LayerType is the kind of content that a layer has.
+type LayerType byte
+
+// The layer types (PSPLayerTypePSP6). Those of files with major version 3 are
+// converted to them.
 const (
-	layerUndefined               layerType = iota // Undefined layer type
-	layerRaster                                   // Standard raster layer
-	layerFloatingRasterSelection                  // Floating selection (raster layer)
-	layerVector                                   // Vector layer
-	layerAdjustment                               // Adjustment layer
-	layerGroup                                    // Group layer (since PSP8)
-	layerMask                                     // Mask layer (since PSP8)
+	LayerUndefined               LayerType = iota // Undefined layer type
+	LayerRaster                                   // Standard raster layer
+	LayerFloatingRasterSelection                  // Floating selection (raster layer)
+	LayerVector                                   // Vector layer
+	LayerAdjustment                               // Adjustment layer
+	LayerGroup                                    // Group layer (since PSP8)
+	LayerMask                                     // Mask layer (since PSP8)
 )
 
 // Layer types (PSPLayerTypePSP5), used in major version 3
 const (
-	layerNormalV3            layerType = iota // Normal layer
+	layerNormalV3            LayerType = iota // Normal layer
 	layerFloatingSelectionV3                  // Floating selection layer
 )
 
-func (lt layerType) String() string {
+func (lt LayerType) String() string {
 	switch lt {
-	case layerUndefined:
-		return "layerUndefined"
-	case layerRaster:
-		return "layerRaster"
-	case layerFloatingRasterSelection:
-		return "layerFloatingRasterSelection"
-	case layerVector:
-		return "layerVector"
-	case layerAdjustment:
-		return "layerAdjustment"
-	case layerGroup:
-		return "layerGroup"
-	case layerMask:
-		return "layerMask"
+	case LayerUndefined:
+		return "undefined"
+	case LayerRaster:
+		return "raster"
+	case LayerFloatingRasterSelection:
+		return "floating raster selection"
+	case LayerVector:
+		return "vector"
+	case LayerAdjustment:
+		return "adjustment"
+	case LayerGroup:
+		return "group"
+	case LayerMask:
+		return "mask"
 	}
-	return fmt.Sprintf("layerType(%d)", byte(lt))
+	return fmt.Sprintf("LayerType(%d)", byte(lt))
 }
 
-// Blend modes (PSPBlendModes)
-type blendMode byte
+// A BlendMode is how the pixels of a layer are combined with those below.
+type BlendMode byte
 
+// The blend modes (PSPBlendModes). The four modes that have a True version are
+// probably those that Paint Shop Pro calls legacy.
 const (
-	blendNormal blendMode = iota
-	blendDarken
-	blendLighten
-	blendHue
-	blendSaturation
-	blendColor
-	blendLuminosity
-	blendMultiply
-	blendScreen
-	blendDissolve
-	blendOverlay
-	blendHardLight
-	blendSoftLight
-	blendDifference
-	blendDodge
-	blendBurn
-	blendExclusion
-	blendTrueHue        // since PSP8
-	blendTrueSaturation // since PSP8
-	blendTrueColor      // since PSP8
-	blendTrueLightness  // since PSP8
+	BlendNormal BlendMode = iota
+	BlendDarken
+	BlendLighten
+	BlendHue
+	BlendSaturation
+	BlendColor
+	BlendLuminosity
+	BlendMultiply
+	BlendScreen
+	BlendDissolve
+	BlendOverlay
+	BlendHardLight
+	BlendSoftLight
+	BlendDifference
+	BlendDodge
+	BlendBurn
+	BlendExclusion
+	BlendTrueHue        // since PSP8
+	BlendTrueSaturation // since PSP8
+	BlendTrueColor      // since PSP8
+	BlendTrueLightness  // since PSP8
 
-	blendAdjust blendMode = 255 // adjustment layers
+	BlendAdjust BlendMode = 255 // adjustment layers
 )
 
-var blendModes = map[blendMode]string{
-	blendNormal:         "blendNormal",
-	blendDarken:         "blendDarken",
-	blendLighten:        "blendLighten",
-	blendHue:            "blendHue",
-	blendSaturation:     "blendSaturation",
-	blendColor:          "blendColor",
-	blendLuminosity:     "blendLuminosity",
-	blendMultiply:       "blendMultiply",
-	blendScreen:         "blendScreen",
-	blendDissolve:       "blendDissolve",
-	blendOverlay:        "blendOverlay",
-	blendHardLight:      "blendHardLight",
-	blendSoftLight:      "blendSoftLight",
-	blendDifference:     "blendDifference",
-	blendDodge:          "blendDodge",
-	blendBurn:           "blendBurn",
-	blendExclusion:      "blendExclusion",
-	blendTrueHue:        "blendTrueHue",
-	blendTrueSaturation: "blendTrueSaturation",
-	blendTrueColor:      "blendTrueColor",
-	blendTrueLightness:  "blendTrueLightness",
-	blendAdjust:         "blendAdjust",
+var blendModes = map[BlendMode]string{
+	BlendNormal:         "normal",
+	BlendDarken:         "darken",
+	BlendLighten:        "lighten",
+	BlendHue:            "hue",
+	BlendSaturation:     "saturation",
+	BlendColor:          "color",
+	BlendLuminosity:     "luminosity",
+	BlendMultiply:       "multiply",
+	BlendScreen:         "screen",
+	BlendDissolve:       "dissolve",
+	BlendOverlay:        "overlay",
+	BlendHardLight:      "hard light",
+	BlendSoftLight:      "soft light",
+	BlendDifference:     "difference",
+	BlendDodge:          "dodge",
+	BlendBurn:           "burn",
+	BlendExclusion:      "exclusion",
+	BlendTrueHue:        "true hue",
+	BlendTrueSaturation: "true saturation",
+	BlendTrueColor:      "true color",
+	BlendTrueLightness:  "true lightness",
+	BlendAdjust:         "adjust",
 }
 
-func (bm blendMode) String() string {
+func (bm BlendMode) String() string {
 	if s := blendModes[bm]; s != "" {
 		return s
 	}
-	return fmt.Sprintf("blendMode(%d)", byte(bm))
+	return fmt.Sprintf("BlendMode(%d)", byte(bm))
 }
 
 // /* Graphic contents flags. (since PSP6)

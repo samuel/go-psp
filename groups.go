@@ -29,7 +29,7 @@ func (s *layerStack) closeGroups() {
 				rect:        g.comp.area,
 				transparent: true,
 				opacity:     g.group.opacity,
-				blend:       g.group.blendMode,
+				blend:       g.group.blend,
 			})
 		}
 	}
@@ -40,7 +40,7 @@ func (s *layerStack) closeGroups() {
 func (d *decoder) openGroup(s *layerStack, l *layer) {
 	hidden := s.top().hidden || !l.visible
 	if !hidden {
-		d.checkBlendMode(l.blendMode)
+		d.checkBlendMode(l.blend)
 	}
 	// Each level can need an image of the size of the canvas.
 	if int64(len(*s))*int64(d.width)*int64(d.height) > maxPixels {
@@ -114,7 +114,7 @@ func (d *decoder) readUserMask(m *userMask, ch channelInfo, l *layer) {
 	m.rect = d.canvasRect(l.maskRectangle, l.savedMaskRectangle)
 }
 
-func (d *decoder) checkBlendMode(mode blendMode) {
+func (d *decoder) checkBlendMode(mode BlendMode) {
 	if blendFuncs[mode] == nil {
 		d.error(UnsupportedError(fmt.Sprintf("unsupported blend mode %s", mode)))
 	}

@@ -7,30 +7,30 @@ type blendFunc func(backdrop, source [3]float64) [3]float64
 
 // The formulas are those of the W3C Compositing and Blending specification.
 // Paint Shop Pro uses a different formula for at least soft light.
-var blendFuncs = map[blendMode]blendFunc{
-	blendNormal:     blendSource,
-	blendDarken:     separable(func(b, s float64) float64 { return min(b, s) }),
-	blendLighten:    separable(func(b, s float64) float64 { return max(b, s) }),
-	blendHue:        blendHueFunc,
-	blendSaturation: blendSaturationFunc,
-	blendColor:      blendColorFunc,
-	blendLuminosity: blendLuminosityFunc,
-	blendMultiply:   separable(multiply),
-	blendScreen:     separable(screen),
+var blendFuncs = map[BlendMode]blendFunc{
+	BlendNormal:     blendSource,
+	BlendDarken:     separable(func(b, s float64) float64 { return min(b, s) }),
+	BlendLighten:    separable(func(b, s float64) float64 { return max(b, s) }),
+	BlendHue:        blendHueFunc,
+	BlendSaturation: blendSaturationFunc,
+	BlendColor:      blendColorFunc,
+	BlendLuminosity: blendLuminosityFunc,
+	BlendMultiply:   separable(multiply),
+	BlendScreen:     separable(screen),
 	// Dissolve depends on a random number generator that is not documented.
-	blendDissolve:   blendSource,
-	blendOverlay:    separable(func(b, s float64) float64 { return hardLight(s, b) }),
-	blendHardLight:  separable(hardLight),
-	blendSoftLight:  separable(softLight),
-	blendDifference: separable(func(b, s float64) float64 { return math.Abs(b - s) }),
-	blendDodge:      separable(dodge),
-	blendBurn:       separable(burn),
-	blendExclusion:  separable(func(b, s float64) float64 { return b + s - 2*b*s }),
+	BlendDissolve:   blendSource,
+	BlendOverlay:    separable(func(b, s float64) float64 { return hardLight(s, b) }),
+	BlendHardLight:  separable(hardLight),
+	BlendSoftLight:  separable(softLight),
+	BlendDifference: separable(func(b, s float64) float64 { return math.Abs(b - s) }),
+	BlendDodge:      separable(dodge),
+	BlendBurn:       separable(burn),
+	BlendExclusion:  separable(func(b, s float64) float64 { return b + s - 2*b*s }),
 	// How these differ from the modes above is not documented.
-	blendTrueHue:        blendHueFunc,
-	blendTrueSaturation: blendSaturationFunc,
-	blendTrueColor:      blendColorFunc,
-	blendTrueLightness:  blendLuminosityFunc,
+	BlendTrueHue:        blendHueFunc,
+	BlendTrueSaturation: blendSaturationFunc,
+	BlendTrueColor:      blendColorFunc,
+	BlendTrueLightness:  blendLuminosityFunc,
 }
 
 func separable(f func(b, s float64) float64) blendFunc {

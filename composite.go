@@ -12,14 +12,14 @@ type rasterLayer struct {
 	rect        image.Rectangle // position on the canvas
 	transparent bool            // the image has an alpha channel
 	opacity     byte
-	blend       blendMode
+	blend       BlendMode
 	mask        *userMask // nil if there is none
 }
 
 // isWholeImage reports whether the image of the layer is the result if there
 // are no other layers.
 func (l *rasterLayer) isWholeImage(canvas image.Rectangle) bool {
-	return l.rect == canvas && l.opacity == math.MaxUint8 && l.blend == blendNormal && l.mask == nil
+	return l.rect == canvas && l.opacity == math.MaxUint8 && l.blend == BlendNormal && l.mask == nil
 }
 
 // userMask is a mask with 1 byte per pixel, or 2 in little-endian order.

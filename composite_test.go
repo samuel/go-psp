@@ -150,14 +150,14 @@ func TestDecodeLayers(t *testing.T) {
 		{"hidden", []testLayer{pixel(0, 0, 3, 255), with(pixel(1, 0, 3, 255), func(l *testLayer) { l.hidden = true })}, []byte{3, 255, 0, 0}},
 		{"all hidden", []testLayer{with(pixel(1, 0, 3, 255), func(l *testLayer) { l.hidden = true })}, []byte{0, 0, 0, 0}},
 		{"empty layer", []testLayer{newTestLayer(0, 0, 0, 0), pixel(0, 0, 3, 255)}, []byte{3, 255, 0, 0}},
-		{"floating selection", []testLayer{with(pixel(0, 0, 3, 255), func(l *testLayer) { l.typ = layerFloatingRasterSelection })}, []byte{3, 255, 0, 0}},
+		{"floating selection", []testLayer{with(pixel(0, 0, 3, 255), func(l *testLayer) { l.typ = LayerFloatingRasterSelection })}, []byte{3, 255, 0, 0}},
 		{"user mask", []testLayer{masked([4]int32{0, 0, 2, 1}, 10, 200)}, []byte{3, 10, 3, 200}},
 		{"larger user mask", []testLayer{masked([4]int32{-1, 0, 3, 1}, 1, 10, 200, 2)}, []byte{3, 10, 3, 200}},
 		{"inverted user mask", []testLayer{with(masked([4]int32{0, 0, 2, 1}, 10, 200), func(l *testLayer) { l.invertMask = 1 })}, []byte{3, 245, 3, 55}},
 		{"smaller user mask", []testLayer{masked([4]int32{0, 0, 1, 1}, 10)}, nil},
-		{"hidden vector", []testLayer{pixel(0, 0, 3, 255), {typ: layerVector, hidden: true}}, []byte{3, 255, 0, 0}},
-		{"visible vector", []testLayer{pixel(0, 0, 3, 255), {typ: layerVector}}, nil},
-		{"visible adjustment", []testLayer{pixel(0, 0, 3, 255), {typ: layerAdjustment}}, nil},
+		{"hidden vector", []testLayer{pixel(0, 0, 3, 255), {typ: LayerVector, hidden: true}}, []byte{3, 255, 0, 0}},
+		{"visible vector", []testLayer{pixel(0, 0, 3, 255), {typ: LayerVector}}, nil},
+		{"visible adjustment", []testLayer{pixel(0, 0, 3, 255), {typ: LayerAdjustment}}, nil},
 		{"hidden unknown layer", []testLayer{pixel(0, 0, 3, 255), {typ: 7, hidden: true}}, nil},
 		{"unknown blend mode", []testLayer{with(pixel(0, 0, 3, 255), func(l *testLayer) { l.blend = 21 })}, nil},
 	}
@@ -223,7 +223,7 @@ func TestDecodeBlendedLayers(t *testing.T) {
 		f.width, f.height = 1, 1
 		f.testLayer = newTestLayer(0, 0, 1, 1, gray(153), mask(204))
 		top := newTestLayer(0, 0, 1, 1, gray(102), mask(255))
-		top.blend = blendMultiply
+		top.blend = BlendMultiply
 		top.opacity = 128
 		f.more = []testLayer{top}
 		data := f.bytes()
@@ -243,7 +243,7 @@ func TestDecodeBlendedLayers(t *testing.T) {
 		f.width, f.height = 1, 1
 		f.testLayer = newTestLayer(0, 0, 1, 1, gray(0x99, 0x99), mask(204))
 		top := newTestLayer(0, 0, 1, 1, gray(0x66, 0x66), mask(0x00, 0x80))
-		top.blend = blendMultiply
+		top.blend = BlendMultiply
 		f.more = []testLayer{top}
 		data := f.bytes()
 		img, err := Decode(bytes.NewReader(data))

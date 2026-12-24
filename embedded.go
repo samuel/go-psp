@@ -120,7 +120,7 @@ func (d *decoder) readCompositeAttributes() (comp compression, ok bool) {
 
 // wholeImageLayer returns a layer without pixels that is the whole image.
 func (d *decoder) wholeImageLayer() *rasterLayer {
-	return &rasterLayer{rect: d.bounds(), opacity: math.MaxUint8, blend: blendNormal}
+	return &rasterLayer{rect: d.bounds(), opacity: math.MaxUint8, blend: BlendNormal}
 }
 
 func (d *decoder) decodeJPEGComposite() *rasterLayer {

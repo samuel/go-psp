@@ -31,10 +31,10 @@ type testFile struct {
 
 type testLayer struct {
 	name            string // since version 4
-	typ             layerType
+	typ             LayerType
 	hidden          bool
 	opacity         byte
-	blend           blendMode
+	blend           BlendMode
 	rect, saved     [4]int32
 	mask, savedMask [4]int32
 	maskDisabled    byte
@@ -68,7 +68,7 @@ func newTestFile(depth uint16, channels ...testChannel) testFile {
 
 func newTestLayer(x, y, width, height int32, channels ...testChannel) testLayer {
 	return testLayer{
-		typ: layerRaster, opacity: 255,
+		typ: LayerRaster, opacity: 255,
 		rect: [4]int32{x, y, x + width, y + height}, saved: [4]int32{0, 0, width, height},
 		channels: channels,
 	}

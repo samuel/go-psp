@@ -144,7 +144,7 @@ func TestDecodeConfigMalformed(t *testing.T) {
 	noPalette.palette = 0
 	noImage := newTestFile(8)
 	vector := newTestFile(8)
-	vector.typ = layerVector
+	vector.typ = LayerVector
 	for name, f := range map[string]testFile{"no palette": noPalette, "no image": noImage, "vector layer": vector} {
 		if _, err := DecodeConfig(bytes.NewReader(f.bytes())); err == nil {
 			t.Errorf("%s: expected an error", name)

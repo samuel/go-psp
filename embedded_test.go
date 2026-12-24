@@ -24,7 +24,7 @@ func withVectorLayer(t testing.TB, data []byte) []byte {
 			d.readBlock(func(*blockHeader) {
 				d.readUint32() // chunk length
 				d.skip(int64(d.readUint16()))
-				data[d.pos] = byte(layerVector)
+				data[d.pos] = byte(LayerVector)
 				const visibleOffset = 1 + 2*16 + 2
 				data[d.pos+visibleOffset] = 1
 			})
@@ -269,7 +269,7 @@ func TestDecodeSyntheticComposite(t *testing.T) {
 			if tt.setup != nil {
 				tt.setup(&f)
 			}
-			f.typ = layerVector
+			f.typ = LayerVector
 			data := append(f.header(), f.compositeBank(tt.images...)...)
 			if f.palette != 0 {
 				data = append(data, f.colorBlock()...)
@@ -313,12 +313,12 @@ func TestDecodeCompositeUse(t *testing.T) {
 		want   []byte
 	}{
 		{"raster", []testLayer{raster}, fromLayers},
-		{"hidden vector", []testLayer{raster, {typ: layerVector, hidden: true}}, fromLayers},
-		{"vector", []testLayer{raster, {typ: layerVector}}, fromComposite},
-		{"adjustment after two layers", []testLayer{raster, raster, {typ: layerAdjustment}}, fromComposite},
-		{"hidden mask layer", []testLayer{raster, {typ: layerMask, hidden: true}}, fromLayers},
-		{"hidden group with vector", []testLayer{raster, hiddenGroup, {typ: layerVector}}, fromLayers},
-		{"vector in group", []testLayer{newTestGroup(2), raster, {typ: layerVector}}, fromComposite},
+		{"hidden vector", []testLayer{raster, {typ: LayerVector, hidden: true}}, fromLayers},
+		{"vector", []testLayer{raster, {typ: LayerVector}}, fromComposite},
+		{"adjustment after two layers", []testLayer{raster, raster, {typ: LayerAdjustment}}, fromComposite},
+		{"hidden mask layer", []testLayer{raster, {typ: LayerMask, hidden: true}}, fromLayers},
+		{"hidden group with vector", []testLayer{raster, hiddenGroup, {typ: LayerVector}}, fromLayers},
+		{"vector in group", []testLayer{newTestGroup(2), raster, {typ: LayerVector}}, fromComposite},
 		{"incomplete group", []testLayer{newTestGroup(2), raster}, fromComposite},
 		{"hidden unknown layer", []testLayer{raster, {typ: 7, hidden: true}}, fromComposite},
 		{"unknown blend mode", []testLayer{raster, unknownBlend}, fromComposite},
@@ -366,7 +366,7 @@ func TestDecodeCompositeUse(t *testing.T) {
 	})
 	t.Run("malformed bank", func(t *testing.T) {
 		f := newTestFile(8)
-		f.typ = layerVector
+		f.typ = LayerVector
 		bank := f.block(compositeImageBankBlock, 0, []byte(strings.Repeat("x", 100)))
 		checkError(t, append(append(f.header(), bank...), f.layerBank()...), "data exceeds the enclosing block")
 	})
