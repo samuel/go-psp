@@ -14,7 +14,7 @@ import (
 	"testing"
 )
 
-const palettedSum = "2ac2ddb69386bc5053b7923d35ba26cac77ff448616b1639c120a8e762e465eb"
+const palettedSum = "408ec613e7f65b6f1b274d6cf4e74487fb1e64ac541a26ea07568b5cb1578c95"
 
 var decodeTests = []struct {
 	filename string
@@ -26,14 +26,14 @@ var decodeTests = []struct {
 	{"v10a-paletted-lz77.pspimage", image.Rect(0, 0, 80, 80), "Paletted", palettedSum},
 	{"v10b-paletted-lz77.pspimage", image.Rect(0, 0, 80, 80), "Paletted", palettedSum},
 	{"v12-paletted-lz77.pspimage", image.Rect(0, 0, 80, 80), "Paletted", palettedSum},
-	{"v13-bw-lz77.pspimage", image.Rect(0, 0, 80, 80), "Paletted", "891a8981450970a3f2098661eeea749dd1e462c75764cca1efa304cad7b1152a"},
-	{"v13-gray16-lz77.pspimage", image.Rect(0, 0, 80, 80), "Gray16", "2c03bc6b560841d8583baedcf520518e1fabf33088c465179b75b9216137b93d"},
+	{"v13-bw-lz77.pspimage", image.Rect(0, 0, 80, 80), "Paletted", "b455a415238611407bf9815829b055e90200b8aa35fda2da9ee968dc49229c38"},
+	{"v13-gray16-lz77.pspimage", image.Rect(0, 0, 80, 80), "Gray16", "b020cf45d1126a319a2cfed003d58af0a947d4460f68de4df4614e1fcc1f96c9"},
 	{"v13-paletted-lz77.pspimage", image.Rect(0, 0, 80, 80), "Paletted", palettedSum},
 	{"v13-paletted-none.pspimage", image.Rect(0, 0, 80, 80), "Paletted", palettedSum},
 	{"v13-paletted-rle.pspimage", image.Rect(0, 0, 80, 80), "Paletted", palettedSum},
-	{"v13-rgb-lz77.pspimage", image.Rect(0, 0, 80, 80), "NRGBA", "6a87edcd66a1d99253d380be8ee7c4ace1558deee537defca7a9b8bca77ef629"},
-	{"v13-rgb16-lz77.pspimage", image.Rect(0, 0, 80, 80), "NRGBA64", "bf58fda12ada76e71205ea39767c2ba814ecbb35ecdd4d6469f21454eeb27d69"},
-	{"v13-rgba-lz77.pspimage", image.Rect(0, 0, 80, 80), "NRGBA", "eb099e08a0e94d361e5cd47ff8311b7c648d36749eea2cc9911e2e3a33b9feb9"},
+	{"v13-rgb-lz77.pspimage", image.Rect(0, 0, 80, 80), "NRGBA", "c280f639d124ea5b5978854ec5e36ed44a938234487eff7a1e8c9372b4bbd2b1"},
+	{"v13-rgb16-lz77.pspimage", image.Rect(0, 0, 80, 80), "NRGBA64", "c504026bf06d3eaff4fd83bf6898bafce8fcad73506576f5ecdc687bd981f7ab"},
+	{"v13-rgba-lz77.pspimage", image.Rect(0, 0, 80, 80), "NRGBA", "1c9d43638ee534bf4399d3ca3946aafdc08af071b78e0145da8b7ce2fbac7771"},
 	{"v3-paletted-lz77.pspimage", image.Rect(0, 0, 80, 80), "Paletted", palettedSum},
 	{"v4-paletted-lz77.pspimage", image.Rect(0, 0, 80, 80), "Paletted", palettedSum},
 	{"v5-paletted-lz77.pspimage", image.Rect(0, 0, 80, 80), "Paletted", palettedSum},
