@@ -63,3 +63,8 @@ The files are kept in the user cache directory.
 
 The files in `testdata/psp-converter` are from [psp-converter](https://github.com/waruyama/psp-converter),
 under the MIT license in that directory.
+
+License
+-------
+
+MIT. See [LICENSE](LICENSE).
